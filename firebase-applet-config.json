@@ -3,6 +3,7 @@
   "appId": "1:298097606829:web:2d0dca5006f97dc4cdc624",
   "apiKey": "AIzaSyC5UE_ias0rWpft27X4WEowuOXIx_eQ8YA",
   "authDomain": "access-maps-api.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-roadsboatsdigita-0ff7259d-182c-459a-8d60-992b028b0154",
   "storageBucket": "access-maps-api.firebasestorage.app",
   "messagingSenderId": "298097606829",
   "measurementId": "",

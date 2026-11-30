@@ -55,6 +55,7 @@ import {
   getRiverEdgeBankPairs,
   getTransporterCargoWeight,
   getTransporterSide,
+  getWonderAccessibleHomeGoods,
   isHexGameCode,
   isOnlyActivePlayerRemaining,
   isPlayerMatchStarter,
@@ -1096,18 +1097,28 @@ export function testWonderAndScoring(): TestResult {
   try {
     state.phase = 'WONDER';
 
-    // Verify off-home transporter cannot anchor Wonder contributions
+    // 1. Verify goods at home hex with NO transporter on home hex are rejected (including 'GROUND' fallback)
     const offHomeHex = Object.values(state.hexes).find(h => h.id !== player1.homeHexId)!;
-    donkey.hexId = offHomeHex.id;
+    Object.values(state.transporters)
+      .filter(t => t.ownerId === player1.id)
+      .forEach(t => {
+        t.hexId = offHomeHex.id;
+      });
+    state.hexes[player1.homeHexId].goods = { stone: 5 };
     donkey.cargo = { wood: 2 };
+
+    const groundNoTransporterCheck = canBuildWonder(state, player1.id, 'GROUND', 1);
+    if (groundNoTransporterCheck.valid) {
+      throw new Error('Expected Wonder contribution with GROUND anchor and 0 transporters on home hex to be blocked');
+    }
     const offHomeCheck = canBuildWonder(state, player1.id, donkey.id, 1);
     if (offHomeCheck.valid) {
       throw new Error('Expected Wonder contribution anchored to off-home transporter to be blocked');
     }
-    details.push('✓ Off-home-tile Wonder contribution properly blocked');
+    details.push('✓ Location rule enforced: requires goods AND at least one owned transporter on home hex');
 
-    // Move donkey carrying goods to home tile & test escalating cost:
-    // 1st brick costs 1 good, 2nd brick in same round costs 2 goods (total 3 goods for 2 bricks).
+    // 2. Move donkey carrying goods to home tile & test escalating cost:
+    // 1st brick costs 1 good, 2nd brick in same round costs 2 goods (total 3 goods for 2 bricks), 3rd = 6 total.
     donkey.hexId = player1.homeHexId;
     state.hexes[player1.homeHexId].goods = { stone: 1, boards: 1 }; // ground has 2 goods + donkey carries 2 wood = 4 goods total
 
@@ -1115,17 +1126,23 @@ export function testWonderAndScoring(): TestResult {
     if (tooFewCheck.valid) {
       throw new Error('Buying 3 Wonder bricks in 1 round costs 1+2+3=6 goods; should fail with only 4 home goods');
     }
-    details.push('✓ Escalating Wonder cost (1+2+3=6 goods for 3 bricks in same round) enforced');
 
     const check = canBuildWonder(state, player1.id, donkey.id, 2);
     if (!check.valid || check.goodsCost !== 3) {
       throw new Error(`Wonder check failed (expected goodsCost=3): ${check.reason}`);
     }
-    details.push('✓ canBuildWonder validated using any goods at home hex (2 bricks = 3 goods)');
+    details.push('✓ Escalating Wonder cost (1+2+3=6 goods for 3 bricks in same round) enforced');
 
     const scoreBefore = player1.score;
     const contributed = executeBuildWonder(state, player1.id, donkey.id, 2);
     if (!contributed) throw new Error('executeBuildWonder failed');
+
+    // Verify sequential 3rd brick in the SAME round costs 3 goods (1+2+3=6)
+    state.hexes[player1.homeHexId].goods = { stone: 3 };
+    const thirdInSameRound = canBuildWonder(state, player1.id, donkey.id, 1);
+    if (!thirdInSameRound.valid || thirdInSameRound.goodsCost !== 3) {
+      throw new Error(`Expected 3rd brick in same round to cost 3 goods, got ${thirdInSameRound.goodsCost}`);
+    }
 
     calculateScores(state);
     // All 2 non-neutral bricks in Row 1 (capacity 4, 10 VP total) => 10 VP for player 1!
@@ -1134,7 +1151,7 @@ export function testWonderAndScoring(): TestResult {
     }
     details.push(`✓ Contributed 2 Wonder Bricks (10 VP Row 1 proportional score verified: ${scoreBefore} → ${player1.score} VP)`);
 
-    // Verify neutral brick added when advancing from WONDER phase with no contributions in that round
+    // 3. Verify neutral brick added when advancing from WONDER phase with no contributions in that round
     advancePhase(state); // -> Round 2 PRODUCTION
     state.phase = 'WONDER';
     const bricksBeforeQuietRound = state.wonder.reduce((s, t) => s + t.bricks.length, 0);
@@ -1144,6 +1161,88 @@ export function testWonderAndScoring(): TestResult {
       throw new Error(`Expected 1 NEUTRAL brick on quiet Wonder round, got count delta=${bricksAfterQuietRound - bricksBeforeQuietRound}, neutral=${state.neutralBricksUsed}`);
     }
     details.push('✓ Neutral Wonder brick placed automatically when no player builds in a round');
+
+    // 4. Verify Late-Game Surcharge: starting with the 18th brick placed on the Wonder, every brick costs +1 good
+    // Fill Wonder to 16 bricks first (17th brick still costs 1; 18th brick costs 2)
+    state.wonder.forEach(t => {
+      t.bricks = [];
+    });
+    let remainingSeed = 16;
+    for (const tier of state.wonder) {
+      while (tier.bricks.length < tier.totalSlots && remainingSeed > 0) {
+        tier.bricks.push({
+          brickIndex: tier.bricks.length,
+          tier: tier.tierIndex,
+          ownerId: 'NEUTRAL',
+          points: tier.pointsPerBrick,
+          round: 1,
+        });
+        remainingSeed--;
+      }
+    }
+    state.phase = 'WONDER';
+    state.wonderBricksThisRoundByPlayer = {};
+    state.hexes[player1.homeHexId].goods = { stone: 10 };
+    donkey.cargo = {};
+
+    const brick17Check = canBuildWonder(state, player1.id, donkey.id, 1);
+    if (!brick17Check.valid || brick17Check.goodsCost !== 1) {
+      throw new Error(`17th Wonder brick should cost 1 good, got ${brick17Check.goodsCost}`);
+    }
+    // Place 17th brick (1 good) -> now 17 bricks exist, next brick is the 18th brick!
+    if (!executeBuildWonder(state, player1.id, donkey.id, 1)) {
+      throw new Error('Failed to place 17th Wonder brick');
+    }
+    // 2nd brick this turn is ALSO the 18th brick -> base 2 + 1 surcharge = 3 goods
+    const brick18SameTurnCheck = canBuildWonder(state, player1.id, donkey.id, 1);
+    if (!brick18SameTurnCheck.valid || brick18SameTurnCheck.goodsCost !== 3) {
+      throw new Error(`18th Wonder brick (2nd in round) should cost 3 goods, got ${brick18SameTurnCheck.goodsCost}`);
+    }
+    // Reset per-round counter: 1st brick of a new round at index 17 (18th brick) costs 2 goods
+    state.wonderBricksThisRoundByPlayer = {};
+    const brick18FreshTurnCheck = canBuildWonder(state, player1.id, donkey.id, 1);
+    if (!brick18FreshTurnCheck.valid || brick18FreshTurnCheck.goodsCost !== 2) {
+      throw new Error(`18th Wonder brick (1st in round) should cost 2 goods, got ${brick18FreshTurnCheck.goodsCost}`);
+    }
+    // Buying 2 bricks starting at 18th brick in a single round costs 2 + 3 = 5 goods
+    const brick18And19BatchCheck = canBuildWonder(state, player1.id, donkey.id, 2);
+    if (!brick18And19BatchCheck.valid || brick18And19BatchCheck.goodsCost !== 5) {
+      throw new Error(`18th+19th Wonder bricks in same round should cost 2+3=5 goods, got ${brick18And19BatchCheck.goodsCost}`);
+    }
+    details.push('✓ Late-game surcharge enforced: 17th brick costs 1 good, 18th+ brick costs +1 additional good');
+
+    // 5. Verify explicit paymentGoods selection (choosing specific goods to spend at home hex)
+    state.wonder.forEach(t => {
+      t.bricks = [];
+    });
+    state.wonderBricksThisRoundByPlayer = {};
+    state.phase = 'WONDER';
+    state.hexes[player1.homeHexId].goods = { stone: 2, wood: 2 };
+    delete state.hexes[player1.homeHexId].goodsBySide;
+    donkey.hexId = player1.homeHexId;
+    donkey.cargo = { boards: 1 };
+
+    const badSumCheck = canBuildWonder(state, player1.id, donkey.id, 2, { wood: 2 });
+    if (badSumCheck.valid) {
+      throw new Error('Expected Wonder check to reject paymentGoods sum (2) != cost (3)');
+    }
+    const overAllocatedCheck = canBuildWonder(state, player1.id, donkey.id, 2, { stone: 3 });
+    if (overAllocatedCheck.valid) {
+      throw new Error('Expected Wonder check to reject over-allocated stone (3 selected > 2 available)');
+    }
+
+    const customCheck = canBuildWonder(state, player1.id, donkey.id, 2, { wood: 2, boards: 1 });
+    if (!customCheck.valid || customCheck.goodsCost !== 3) {
+      throw new Error(`Expected custom paymentGoods { wood: 2, boards: 1 } to be valid, got: ${customCheck.reason}`);
+    }
+    if (!executeBuildWonder(state, player1.id, donkey.id, 2, { wood: 2, boards: 1 })) {
+      throw new Error('Failed to execute BUILD_WONDER with custom paymentGoods');
+    }
+    const remainingHome = getWonderAccessibleHomeGoods(state, player1.id, donkey.id);
+    if ((remainingHome.byGood.stone || 0) !== 2 || (remainingHome.byGood.wood || 0) !== 0 || (remainingHome.byGood.boards || 0) !== 0) {
+      throw new Error(`Expected stone=2 untouched and wood=0, boards=0 after custom payment, got ${JSON.stringify(remainingHome.byGood)}`);
+    }
+    details.push('✓ Explicit Wonder payment selection verified (custom ground + cargo spend preserved unchosen stone)');
 
     return {
       id: 'wonder_and_scoring',

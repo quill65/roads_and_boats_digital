@@ -55,9 +55,11 @@ import {
   deletePlayerMapNote,
   listPlayerMapNotes,
   MapNotesDatabase,
+  normalizeMapNoteColor,
+  resolveAuthorizedNoteOwner,
   updatePlayerMapNote,
 } from './src/game/mapNotes';
-import { GameAction, GameState } from './src/game/types';
+import { GameAction, GameState, MapNote } from './src/game/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -184,6 +186,49 @@ function sanitizeGameForClient(game: GameState): GameState {
         }))
       : undefined,
   };
+}
+
+function sanitizeGameForBackup(game: GameState): GameState {
+  return {
+    ...game,
+    history: [],
+    redoStack: [],
+    bookmarks: game.bookmarks ? game.bookmarks.map(bm => ({ ...bm })) : undefined,
+  };
+}
+
+function hasUnsafeObjectKey(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(hasUnsafeObjectKey);
+  const protoKeys = Object.keys(value);
+  if (
+    protoKeys.includes('__proto__') ||
+    protoKeys.includes('constructor') ||
+    protoKeys.includes('prototype')
+  ) {
+    return true;
+  }
+  return Object.values(value).some(hasUnsafeObjectKey);
+}
+
+function isValidRestorableGame(candidate: any): candidate is GameState {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false;
+  if (typeof candidate.id !== 'string' || !candidate.id.trim() || candidate.id.trim().length > 64) {
+    return false;
+  }
+  if (typeof candidate.mapName !== 'string' || !candidate.mapName.trim()) return false;
+  if (!Array.isArray(candidate.players) || candidate.players.length === 0 || candidate.players.length > 4) {
+    return false;
+  }
+  if (!candidate.hexes || typeof candidate.hexes !== 'object') return false;
+  if (!candidate.edges || typeof candidate.edges !== 'object') return false;
+  if (!candidate.transporters || typeof candidate.transporters !== 'object') return false;
+  if (!Array.isArray(candidate.wonder)) return false;
+  if (typeof candidate.round !== 'number' || !Number.isFinite(candidate.round) || candidate.round < 1) {
+    return false;
+  }
+  if (hasUnsafeObjectKey(candidate)) return false;
+  return true;
 }
 
 function loadPersistedMapNotes() {
@@ -355,6 +400,78 @@ app.get('/api/games/:id', (req: Request, res: Response) => {
     reconnectSoloPlayer(game);
   }
   res.json({ game: sanitizeGameForClient(game) });
+});
+
+// 3b. Export full backup snapshot (including bookmark snapshots) for authorized player
+app.get('/api/games/:id/backup', (req: Request, res: Response) => {
+  const game = findGameByCode(req.params.id);
+  if (!game) {
+    return res.status(404).json({ error: 'Game not found' });
+  }
+  const clientId = typeof req.query.clientId === 'string' ? req.query.clientId : undefined;
+  const playerId = typeof req.query.playerId === 'string' ? req.query.playerId : undefined;
+  const isSolo = isSoloGameState(game);
+  const authorized =
+    isSolo ||
+    Boolean(clientId && game.creatorClientId && game.creatorClientId === clientId) ||
+    Boolean(findExistingPlayer(game, { playerId, clientId }));
+  if (!authorized) {
+    return res.status(403).json({ error: 'Not authorized to export this match backup.' });
+  }
+  res.json({ game: sanitizeGameForBackup(game) });
+});
+
+// 3c. Restore a persisted match or solo game into the server after code update / restart
+app.post('/api/games/restore', (req: Request, res: Response) => {
+  const rawGame = req.body?.game;
+  const clientId = typeof req.body?.clientId === 'string' ? req.body.clientId : undefined;
+
+  if (!isValidRestorableGame(rawGame)) {
+    return res.status(400).json({ error: 'Invalid game snapshot payload.' });
+  }
+
+  const rawId = rawGame.id.trim();
+  const normalizedId = isHexGameCode(rawId) ? rawId.toUpperCase() : rawId;
+  const existing = games.get(normalizedId);
+
+  if (existing) {
+    const canUpgradeSolo =
+      isSoloGameState(existing) &&
+      Number(rawGame.updatedAt || 0) > Number(existing.updatedAt || 0) &&
+      (!existing.creatorClientId || !clientId || existing.creatorClientId === clientId);
+
+    if (!canUpgradeSolo) {
+      return res.json({ restored: false, game: sanitizeGameForClient(existing) });
+    }
+  }
+
+  const cloned: GameState = JSON.parse(JSON.stringify(rawGame));
+  cloned.id = normalizedId;
+  cloned.history = Array.isArray(cloned.history) ? cloned.history : [];
+  cloned.redoStack = Array.isArray(cloned.redoStack) ? cloned.redoStack : [];
+  cloned.logs = Array.isArray(cloned.logs) ? cloned.logs.slice(0, 50) : [];
+
+  if (isSoloGameState(cloned)) {
+    reconnectSoloPlayer(cloned);
+    if (clientId && cloned.players[0] && !cloned.players[0].clientId) {
+      cloned.players[0].clientId = clientId;
+    }
+    if (clientId && !cloned.creatorClientId) {
+      cloned.creatorClientId = clientId;
+    }
+  } else {
+    sanitizeUniquePlayers(cloned);
+  }
+
+  games.set(normalizedId, cloned);
+  persistGames();
+  if (existing) {
+    broadcastGameState(normalizedId);
+  }
+  return res.status(existing ? 200 : 201).json({
+    restored: true,
+    game: sanitizeGameForClient(cloned),
+  });
 });
 
 // 4. Join or reconnect to a game
@@ -550,12 +667,24 @@ app.post('/api/games/:id/action', (req: Request, res: Response) => {
       }
       case 'BUILD_WONDER': {
         const pId = action.playerId || game.activePlayerId;
-        const check = canBuildWonder(game, pId, action.transporterId, action.amount);
+        const check = canBuildWonder(
+          game,
+          pId,
+          action.transporterId,
+          action.amount,
+          action.paymentGoods
+        );
         if (!check.valid) {
           reason = check.reason || 'Cannot contribute to Wonder';
           break;
         }
-        success = executeBuildWonder(game, pId, action.transporterId, action.amount);
+        success = executeBuildWonder(
+          game,
+          pId,
+          action.transporterId,
+          action.amount,
+          action.paymentGoods
+        );
         break;
       }
       case 'ADVANCE_PHASE': {
@@ -885,6 +1014,74 @@ app.delete('/api/games/:id/notes/:noteId', (req: Request, res: Response) => {
   }
   persistMapNotes();
   return res.json({ success: true, notes: result.notes });
+});
+
+app.post('/api/games/:id/notes/restore', (req: Request, res: Response) => {
+  const game = findGameByCode(req.params.id);
+  if (!game) return res.status(404).json({ error: 'Game not found' });
+
+  const { playerId, clientId, notes } = (req.body || {}) as {
+    playerId?: string;
+    clientId?: string;
+    notes?: MapNote[];
+  };
+  const auth = resolveAuthorizedNoteOwner(game, { playerId, clientId });
+  if ('error' in auth) {
+    return res.status(auth.status).json({ error: auth.error });
+  }
+  if (!Array.isArray(notes)) {
+    return res.status(400).json({ error: 'Notes array is required' });
+  }
+
+  if (!mapNotesDb[game.id]) mapNotesDb[game.id] = {};
+  if (!mapNotesDb[game.id][auth.ownerId]) mapNotesDb[game.id][auth.ownerId] = [];
+  const targetList = mapNotesDb[game.id][auth.ownerId];
+  const byId = new Map<string, MapNote>(targetList.map(n => [n.id, n]));
+
+  let changed = false;
+  for (const rawNote of notes.slice(0, 100)) {
+    if (!rawNote || typeof rawNote !== 'object') continue;
+    if (
+      typeof rawNote.id !== 'string' ||
+      !rawNote.id ||
+      typeof rawNote.x !== 'number' ||
+      !Number.isFinite(rawNote.x) ||
+      typeof rawNote.y !== 'number' ||
+      !Number.isFinite(rawNote.y) ||
+      typeof rawNote.text !== 'string'
+    ) {
+      continue;
+    }
+    const cleanText = rawNote.text.trim().slice(0, 240);
+    if (!cleanText) continue;
+
+    const existingNote = byId.get(rawNote.id);
+    if (!existingNote || Number(rawNote.updatedAt || 0) > Number(existingNote.updatedAt || 0)) {
+      const normalized: MapNote = {
+        id: rawNote.id.slice(0, 80),
+        x: Math.round(rawNote.x * 10) / 10,
+        y: Math.round(rawNote.y * 10) / 10,
+        text: cleanText,
+        color: normalizeMapNoteColor(rawNote.color),
+        createdAt: Number(rawNote.createdAt || Date.now()),
+        updatedAt: Number(rawNote.updatedAt || Date.now()),
+      };
+      byId.set(normalized.id, normalized);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    mapNotesDb[game.id][auth.ownerId] = Array.from(byId.values())
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .slice(0, 100);
+    persistMapNotes();
+  }
+
+  return res.json({
+    success: true,
+    notes: mapNotesDb[game.id][auth.ownerId].map(n => ({ ...n })),
+  });
 });
 
 // 10. Google Drive Rulebook Sync Endpoints

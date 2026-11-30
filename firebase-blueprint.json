@@ -1,0 +1,256 @@
+{
+  "entities": {
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Persistent Roads & Boats multiplayer or solo game match state snapshot.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique 8-character hex match code or identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the match or solo scenario."
+        },
+        "mapName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Scenario or map preset key."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "playing", "finished"],
+          "description": "Lifecycle state of the match."
+        },
+        "round": {
+          "type": "integer",
+          "description": "Current round number."
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["PRODUCTION", "MOVEMENT", "BUILDING", "WONDER", "COMPLETED"],
+          "description": "Current turn phase."
+        },
+        "isSolitaire": {
+          "type": "boolean",
+          "description": "Whether this match is a solo scenario."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Total seated player count."
+        },
+        "bookmarkCount": {
+          "type": "integer",
+          "description": "Count of saved solo bookmarks."
+        },
+        "creatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the creator."
+        },
+        "participantUids": {
+          "type": "array",
+          "description": "Bounded list of Firebase Auth UIDs of participants."
+        },
+        "gameSnapshot": {
+          "type": "object",
+          "description": "Native Firestore map containing the active GameState snapshot without serialized JSON strings."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "mapName",
+        "status",
+        "round",
+        "phase",
+        "isSolitaire",
+        "playerCount",
+        "bookmarkCount",
+        "creatorUid",
+        "participantUids",
+        "gameSnapshot",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchBookmark": {
+      "title": "MatchBookmark",
+      "description": "Saved solo scenario branching bookmark with native state snapshot.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "matchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "round": {
+          "type": "integer"
+        },
+        "maxRounds": {
+          "type": "integer"
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["PRODUCTION", "MOVEMENT", "BUILDING", "WONDER", "COMPLETED"]
+        },
+        "score": {
+          "type": "number"
+        },
+        "transporterCount": {
+          "type": "integer"
+        },
+        "buildingCount": {
+          "type": "integer"
+        },
+        "stateData": {
+          "type": "object",
+          "description": "Native Firestore map representing the exact saved game state."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "matchId",
+        "ownerUid",
+        "name",
+        "round",
+        "maxRounds",
+        "phase",
+        "score",
+        "transporterCount",
+        "buildingCount",
+        "stateData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrivateMapNote": {
+      "title": "PrivateMapNote",
+      "description": "Private per-user planning note pinned to a Roads & Boats map coordinate.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "matchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "color": {
+          "type": "string",
+          "enum": ["amber", "sky", "emerald", "rose"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "matchId",
+        "x",
+        "y",
+        "text",
+        "color",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/matches/{matchId}": {
+      "schema": {
+        "$ref": "#/entities/MatchRecord"
+      },
+      "description": "Active and completed Roads & Boats matches and solo scenarios indexed by matchId."
+    },
+    "/matches/{matchId}/bookmarks/{bookmarkId}": {
+      "schema": {
+        "$ref": "#/entities/MatchBookmark"
+      },
+      "description": "Solo scenario bookmarks saved for branching and state restoration."
+    },
+    "/users/{userId}/gameNotes/{noteId}": {
+      "schema": {
+        "$ref": "#/entities/PrivateMapNote"
+      },
+      "description": "Private per-player map planning notes isolated strictly under the owning user's UID."
+    }
+  }
+}

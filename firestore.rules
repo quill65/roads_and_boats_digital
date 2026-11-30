@@ -1,0 +1,322 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isMatchParticipant(matchId) {
+      return exists(/databases/$(database)/documents/matches/$(matchId))
+        && request.auth.uid in get(/databases/$(database)/documents/matches/$(matchId)).data.participantUids;
+    }
+
+    function isValidMatch(data) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'mapName',
+          'status',
+          'round',
+          'phase',
+          'isSolitaire',
+          'playerCount',
+          'bookmarkCount',
+          'creatorUid',
+          'participantUids',
+          'gameSnapshot',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'mapName',
+          'status',
+          'round',
+          'phase',
+          'isSolitaire',
+          'playerCount',
+          'bookmarkCount',
+          'creatorUid',
+          'participantUids',
+          'gameSnapshot',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.mapName is string && data.mapName.size() >= 1 && data.mapName.size() <= 80
+        && data.status is string && data.status in ['waiting', 'playing', 'finished']
+        && data.round is int && data.round >= 1 && data.round <= 999
+        && data.phase is string && data.phase in ['PRODUCTION', 'MOVEMENT', 'BUILDING', 'WONDER', 'COMPLETED']
+        && data.isSolitaire is bool
+        && data.playerCount is int && data.playerCount >= 1 && data.playerCount <= 4
+        && data.bookmarkCount is int && data.bookmarkCount >= 0 && data.bookmarkCount <= 50
+        && data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 && data.creatorUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.participantUids is list
+        && data.participantUids.size() >= 1
+        && data.participantUids.size() <= 8
+        && data.participantUids[0] is string
+        && data.creatorUid in data.participantUids
+        && data.gameSnapshot is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data) {
+      return data.keys().hasAll([
+          'id',
+          'matchId',
+          'ownerUid',
+          'name',
+          'round',
+          'maxRounds',
+          'phase',
+          'score',
+          'transporterCount',
+          'buildingCount',
+          'stateData',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'matchId',
+          'ownerUid',
+          'name',
+          'note',
+          'round',
+          'maxRounds',
+          'phase',
+          'score',
+          'transporterCount',
+          'buildingCount',
+          'stateData',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 80 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 64 && data.matchId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!('note' in data) || (data.note is string && data.note.size() <= 120))
+        && data.round is int && data.round >= 1 && data.round <= 999
+        && data.maxRounds is int && data.maxRounds >= 1 && data.maxRounds <= 999
+        && data.phase is string && data.phase in ['PRODUCTION', 'MOVEMENT', 'BUILDING', 'WONDER', 'COMPLETED']
+        && data.score is number && data.score >= 0
+        && data.transporterCount is int && data.transporterCount >= 0 && data.transporterCount <= 200
+        && data.buildingCount is int && data.buildingCount >= 0 && data.buildingCount <= 200
+        && data.stateData is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateMapNote(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'matchId',
+          'x',
+          'y',
+          'text',
+          'color',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'matchId',
+          'x',
+          'y',
+          'text',
+          'color',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 80 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 64 && data.matchId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.x is number
+        && data.y is number
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 240
+        && data.color is string && data.color in ['amber', 'sky', 'emerald', 'rose']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /matches/{matchId} {
+      allow get: if isVerifiedUser()
+        && isValidId(matchId)
+        && (
+          resource == null
+          || request.auth.uid in existing().participantUids
+          || (!existing().isSolitaire && existing().status != 'finished')
+        );
+
+      allow list: if isVerifiedUser()
+        && request.auth.uid in existing().participantUids;
+
+      allow create: if isVerifiedUser()
+        && isValidId(matchId)
+        && isValidMatch(incoming())
+        && incoming().id == matchId
+        && incoming().creatorUid == request.auth.uid
+        && incoming().participantUids.size() == 1
+        && incoming().participantUids[0] == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(matchId)
+        && isValidMatch(incoming())
+        && existing().status != 'finished'
+        && incoming().id == existing().id
+        && incoming().creatorUid == existing().creatorUid
+        && incoming().isSolitaire == existing().isSolitaire
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Existing participant syncs updated match state / settings
+          (
+            request.auth.uid in existing().participantUids
+            && incoming().participantUids.hasAll(existing().participantUids)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'status',
+              'round',
+              'phase',
+              'playerCount',
+              'bookmarkCount',
+              'participantUids',
+              'gameSnapshot',
+              'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Authenticated player joins an active non-solitaire match
+          (
+            !existing().isSolitaire
+            && !(request.auth.uid in existing().participantUids)
+            && incoming().participantUids.size() == existing().participantUids.size() + 1
+            && incoming().participantUids.hasAll(existing().participantUids)
+            && request.auth.uid in incoming().participantUids
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'participantUids',
+              'gameSnapshot',
+              'playerCount',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(matchId)
+        && existing().creatorUid == request.auth.uid;
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isVerifiedUser()
+          && isValidId(matchId)
+          && isValidId(bookmarkId)
+          && (resource == null || existing().ownerUid == request.auth.uid)
+          && isMatchParticipant(matchId);
+
+        allow list: if isVerifiedUser()
+          && existing().ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(matchId)
+          && isValidId(bookmarkId)
+          && isValidBookmark(incoming())
+          && incoming().id == bookmarkId
+          && incoming().matchId == matchId
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMatchParticipant(matchId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(matchId)
+          && isValidId(bookmarkId)
+          && isValidBookmark(incoming())
+          && existing().ownerUid == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().matchId == existing().matchId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'note', 'updatedAt'])
+          && isMatchParticipant(matchId);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(matchId)
+          && isValidId(bookmarkId)
+          && existing().ownerUid == request.auth.uid
+          && isMatchParticipant(matchId);
+      }
+    }
+
+    match /users/{userId}/gameNotes/{noteId} {
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(noteId)
+        && userId == request.auth.uid
+        && (resource == null || existing().ownerUid == request.auth.uid);
+
+      allow list: if isVerifiedUser()
+        && userId == request.auth.uid
+        && existing().ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(noteId)
+        && userId == request.auth.uid
+        && isValidPrivateMapNote(incoming())
+        && incoming().id == noteId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isMatchParticipant(incoming().matchId);
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(noteId)
+        && userId == request.auth.uid
+        && isValidPrivateMapNote(incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().matchId == existing().matchId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['x', 'y', 'text', 'color', 'updatedAt']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidId(noteId)
+        && userId == request.auth.uid
+        && existing().ownerUid == request.auth.uid;
+    }
+  }
+}

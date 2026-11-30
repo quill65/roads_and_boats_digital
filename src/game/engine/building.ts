@@ -4,7 +4,7 @@
 
 import { BuildingType, GameState, GoodType, ResearchUpgradeSelection, Transporter } from '../types';
 import { INFRASTRUCTURE_RULES, ROADS_AND_BOATS_RULES, TRANSPORTER_RULES } from '../rules-engine';
-import { BUILDING_SPECS, TECH_UPGRADES, TRANSPORTER_SPECS } from '../constants';
+import { BUILDING_SPECS, GOOD_DETAILS, TECH_UPGRADES, TRANSPORTER_SPECS } from '../constants';
 import { areHexNeighbors, getEdgeKey, parseHexKey } from '../hexMath';
 import {
   doesSideFlankRiverEdge,
@@ -732,7 +732,7 @@ export function executeBuildFactory(
   return true;
 }
 
-const WONDER_SPEND_PRIORITY: ReadonlyArray<GoodType> = [
+export const WONDER_SPEND_PRIORITY: ReadonlyArray<GoodType> = [
   'bricks',
   'stone',
   'clay',
@@ -766,8 +766,7 @@ function getWonderAccessibleSides(
   homeHexId: string,
   transporterId?: string
 ): Set<number> {
-  const useGroundAnchor = !transporterId || transporterId === 'GROUND';
-  if (!useGroundAnchor && state.transporters[transporterId]) {
+  if (transporterId && state.transporters[transporterId]) {
     return getBuilderAccessibleSides(state, homeHexId, state.transporters[transporterId]);
   }
   const homeHex = state.hexes[homeHexId];
@@ -777,16 +776,113 @@ function getWonderAccessibleSides(
   return getAccessibleSidesOnHex(state, homeHexId, campSide);
 }
 
+export function getWonderAccessibleHomeGoods(
+  state: GameState,
+  playerId: string,
+  transporterId?: string
+): {
+  total: number;
+  groundCount: number;
+  carriedCount: number;
+  byGood: Partial<Record<GoodType, number>>;
+  resolvedTransporterId: string;
+  accessibleSides: Set<number>;
+} {
+  const player = state.players.find(p => p.id === playerId);
+  if (!player) {
+    return {
+      total: 0,
+      groundCount: 0,
+      carriedCount: 0,
+      byGood: {},
+      resolvedTransporterId: '',
+      accessibleSides: new Set([0]),
+    };
+  }
+  const homeHex = state.hexes[player.homeHexId];
+  if (!homeHex) {
+    return {
+      total: 0,
+      groundCount: 0,
+      carriedCount: 0,
+      byGood: {},
+      resolvedTransporterId: '',
+      accessibleSides: new Set([0]),
+    };
+  }
+
+  const homeTransporters = Object.values(state.transporters).filter(
+    t => t.ownerId === playerId && t.hexId === player.homeHexId
+  );
+  const resolvedTransporterId =
+    transporterId &&
+    transporterId !== 'GROUND' &&
+    state.transporters[transporterId]?.ownerId === playerId &&
+    state.transporters[transporterId]?.hexId === player.homeHexId
+      ? transporterId
+      : homeTransporters[0]?.id || '';
+
+  const accessibleSides = getWonderAccessibleSides(
+    state,
+    player.homeHexId,
+    resolvedTransporterId || undefined
+  );
+
+  const byGood: Partial<Record<GoodType, number>> = {};
+  let groundCount = 0;
+
+  const shallowHomeHex = {
+    ...homeHex,
+    goods: { ...(homeHex.goods || {}) },
+    goodsBySide: homeHex.goodsBySide
+      ? Object.fromEntries(
+          Object.entries(homeHex.goodsBySide).map(([k, v]) => [k, { ...(v || {}) }])
+        )
+      : undefined,
+  };
+  const reconciledBySide = ensureHexGoodsBySide(state, shallowHomeHex);
+  for (const s of accessibleSides) {
+    const sideGoods = reconciledBySide[s] || {};
+    Object.entries(sideGoods).forEach(([g, q]) => {
+      const qty = q || 0;
+      if (qty > 0) {
+        byGood[g as GoodType] = (byGood[g as GoodType] || 0) + qty;
+        groundCount += qty;
+      }
+    });
+  }
+
+  let carriedCount = 0;
+  homeTransporters
+    .filter(t => isTransporterOnAccessibleSides(state, t, accessibleSides))
+    .forEach(t => {
+      Object.entries(t.cargo || {}).forEach(([g, q]) => {
+        const qty = q || 0;
+        if (qty > 0) {
+          byGood[g as GoodType] = (byGood[g as GoodType] || 0) + qty;
+          carriedCount += qty;
+        }
+      });
+    });
+
+  return {
+    total: groundCount + carriedCount,
+    groundCount,
+    carriedCount,
+    byGood,
+    resolvedTransporterId,
+    accessibleSides,
+  };
+}
+
 export function canBuildWonder(
   state: GameState,
   playerId: string,
   transporterId: string,
-  amount: number = 1
+  amount: number = 1,
+  paymentGoods?: Partial<Record<GoodType, number>>
 ): { valid: boolean; reason?: string; targetTier?: number; pointsEarned?: number; goodsCost?: number } {
-  if (state.phase !== 'WONDER') {
-    return { valid: false, reason: 'Wonder bricks can only be contributed during the Wonder Phase' };
-  }
-  if (amount <= 0) {
+  if (!Number.isInteger(amount) || amount <= 0) {
     return { valid: false, reason: 'Must contribute at least 1 Wonder brick' };
   }
 
@@ -796,55 +892,98 @@ export function canBuildWonder(
   const homeHex = state.hexes[player.homeHexId];
   if (!homeHex) return { valid: false, reason: 'Home tile not found' };
 
-  const useGroundAnchor = !transporterId || transporterId === 'GROUND';
-  if (!useGroundAnchor) {
-    const transporter = state.transporters[transporterId];
-    if (!transporter) return { valid: false, reason: 'Transporter not found' };
-    if (transporter.ownerId !== playerId) return { valid: false, reason: 'Transporter belongs to another player' };
-    if (transporter.hexId !== player.homeHexId) {
-      return { valid: false, reason: 'Transporter must be at your home (starting) tile to contribute bricks to the Wonder' };
-    }
-  }
-
-  const targetTier = state.wonder.find(t => t.bricks.length < t.totalSlots);
-  if (!targetTier) {
-    return { valid: false, reason: 'The Wonder is already fully completed!' };
-  }
-
-  const openSlotsRemaining = state.wonder.reduce((sum, t) => sum + (t.totalSlots - t.bricks.length), 0);
-  if (amount > openSlotsRemaining) {
-    return { valid: false, reason: `Only ${openSlotsRemaining} slot(s) remaining in the Wonder` };
-  }
-
   const prevTotalBricks = state.wonder.reduce((sum, t) => sum + t.bricks.length, 0);
   const prevPlayerRoundBricks = state.wonderBricksThisRoundByPlayer?.[playerId] || 0;
   const goodsCost = calculateWonderContributionCost(prevTotalBricks, prevPlayerRoundBricks, amount);
 
-  const accessibleSides = getWonderAccessibleSides(state, player.homeHexId, transporterId);
-  ensureHexGoodsBySide(state, homeHex);
-  let groundGoodsCount = 0;
-  for (const s of accessibleSides) {
-    groundGoodsCount += Object.values(getGoodsOnSide(state, homeHex.id, s)).reduce(
-      (sum, q) => sum + (q || 0),
-      0
-    );
+  if (state.phase !== 'WONDER') {
+    return {
+      valid: false,
+      reason: 'Wonder bricks can only be contributed during the Wonder Phase',
+      goodsCost,
+    };
   }
-  const carriedAtHomeCount = Object.values(state.transporters)
-    .filter(
-      t =>
-        t.ownerId === playerId &&
-        t.hexId === player.homeHexId &&
-        isTransporterOnAccessibleSides(state, t, accessibleSides)
-    )
-    .reduce((sum, t) => sum + Object.values(t.cargo).reduce((s, q) => s + (q || 0), 0), 0);
 
-  const totalHomeGoods = groundGoodsCount + carriedAtHomeCount;
+  const homeTransporters = Object.values(state.transporters).filter(
+    t => t.ownerId === playerId && t.hexId === player.homeHexId
+  );
+  if (homeTransporters.length === 0) {
+    return {
+      valid: false,
+      reason: 'At least one of your transporters must be at your home (starting) tile to contribute bricks to the Wonder',
+      goodsCost,
+    };
+  }
+
+  const useFallbackHomeTransporter = !transporterId || transporterId === 'GROUND';
+  let resolvedTransporterId = homeTransporters[0].id;
+  if (!useFallbackHomeTransporter) {
+    const transporter = state.transporters[transporterId];
+    if (!transporter) {
+      return { valid: false, reason: 'Transporter not found', goodsCost };
+    }
+    if (transporter.ownerId !== playerId) {
+      return { valid: false, reason: 'Transporter belongs to another player', goodsCost };
+    }
+    if (transporter.hexId !== player.homeHexId) {
+      return {
+        valid: false,
+        reason: 'Transporter must be at your home (starting) tile to contribute bricks to the Wonder',
+        goodsCost,
+      };
+    }
+    resolvedTransporterId = transporter.id;
+  }
+
+  const targetTier = state.wonder.find(t => t.bricks.length < t.totalSlots);
+  if (!targetTier) {
+    return { valid: false, reason: 'The Wonder is already fully completed!', goodsCost };
+  }
+
+  const openSlotsRemaining = state.wonder.reduce((sum, t) => sum + (t.totalSlots - t.bricks.length), 0);
+  if (amount > openSlotsRemaining) {
+    return { valid: false, reason: `Only ${openSlotsRemaining} slot(s) remaining in the Wonder`, goodsCost };
+  }
+
+  const homeGoods = getWonderAccessibleHomeGoods(state, playerId, resolvedTransporterId);
+  const totalHomeGoods = homeGoods.total;
   if (totalHomeGoods < goodsCost) {
     return {
       valid: false,
       reason: `Placing ${amount} Wonder brick(s) costs ${goodsCost} good(s) at your home tile (available on accessible bank: ${totalHomeGoods})`,
       goodsCost,
     };
+  }
+
+  if (paymentGoods !== undefined) {
+    let selectedTotal = 0;
+    for (const [rawGood, rawQty] of Object.entries(paymentGoods)) {
+      if (rawQty === undefined || rawQty === 0) continue;
+      if (!(rawGood in GOOD_DETAILS)) {
+        return { valid: false, reason: `Invalid good type "${rawGood}" in Wonder payment`, goodsCost };
+      }
+      if (typeof rawQty !== 'number' || !Number.isInteger(rawQty) || rawQty < 0) {
+        return { valid: false, reason: 'Payment good quantities must be whole numbers', goodsCost };
+      }
+      const good = rawGood as GoodType;
+      const available = homeGoods.byGood[good] || 0;
+      if (rawQty > available) {
+        return {
+          valid: false,
+          reason: `Insufficient ${GOOD_DETAILS[good].name} at home (selected ${rawQty}, available ${available})`,
+          goodsCost,
+        };
+      }
+      selectedTotal += rawQty;
+    }
+
+    if (selectedTotal !== goodsCost) {
+      return {
+        valid: false,
+        reason: `Select exactly ${goodsCost} good(s) to lay ${amount} brick(s) (selected ${selectedTotal})`,
+        goodsCost,
+      };
+    }
   }
 
   return {
@@ -859,9 +998,10 @@ export function executeBuildWonder(
   state: GameState,
   playerId: string,
   transporterId: string,
-  amount: number = 1
+  amount: number = 1,
+  paymentGoods?: Partial<Record<GoodType, number>>
 ): boolean {
-  const check = canBuildWonder(state, playerId, transporterId, amount);
+  const check = canBuildWonder(state, playerId, transporterId, amount, paymentGoods);
   if (!check.valid || check.targetTier === undefined || !check.goodsCost) return false;
 
   recordHistorySnapshot(
@@ -873,43 +1013,77 @@ export function executeBuildWonder(
   const player = state.players.find(p => p.id === playerId)!;
   const homeHex = state.hexes[player.homeHexId];
   const scoreBefore = calculatePlayerScore(state, playerId);
-  const accessibleSides = getWonderAccessibleSides(state, player.homeHexId, transporterId);
+  const resolvedTransporterId =
+    transporterId && transporterId !== 'GROUND' && state.transporters[transporterId]
+      ? transporterId
+      : Object.values(state.transporters).find(
+          t => t.ownerId === playerId && t.hexId === player.homeHexId
+        )?.id;
+  const accessibleSides = getWonderAccessibleSides(state, player.homeHexId, resolvedTransporterId);
+  ensureHexGoodsBySide(state, homeHex);
 
-  let toDeduct = check.goodsCost;
-  const primaryTransporter =
-    transporterId && transporterId !== 'GROUND' ? state.transporters[transporterId] : null;
+  const primaryTransporter = resolvedTransporterId
+    ? state.transporters[resolvedTransporterId] || null
+    : null;
 
-  // Spend goods using canonical priority: preferred bricks/stone/raw first before high-VP goods
-  for (const good of WONDER_SPEND_PRIORITY) {
-    if (toDeduct <= 0) break;
+  const deductGoodAtHome = (good: GoodType, requestedQty: number): number => {
+    let remaining = requestedQty;
+    if (remaining <= 0) return 0;
+
     if (primaryTransporter && primaryTransporter.cargo[good]) {
-      const take = Math.min(primaryTransporter.cargo[good] || 0, toDeduct);
+      const take = Math.min(primaryTransporter.cargo[good] || 0, remaining);
       primaryTransporter.cargo[good] = (primaryTransporter.cargo[good] || 0) - take;
       if (primaryTransporter.cargo[good]! <= 0) delete primaryTransporter.cargo[good];
-      toDeduct -= take;
+      remaining -= take;
     }
-    if (toDeduct > 0) {
+    if (remaining > 0) {
       for (const s of accessibleSides) {
-        if (toDeduct <= 0) break;
-        toDeduct -= removeGoodOnSide(state, homeHex.id, s, good, toDeduct);
+        if (remaining <= 0) break;
+        remaining -= removeGoodOnSide(state, homeHex.id, s, good, remaining);
       }
     }
-    if (toDeduct > 0) {
-      const homeTransporters = Object.values(state.transporters).filter(
+    if (remaining > 0) {
+      const otherHomeTransporters = Object.values(state.transporters).filter(
         t =>
           t.ownerId === playerId &&
           t.hexId === player.homeHexId &&
-          t.id !== transporterId &&
+          t.id !== resolvedTransporterId &&
           isTransporterOnAccessibleSides(state, t, accessibleSides)
       );
-      for (const ht of homeTransporters) {
-        if (toDeduct <= 0) break;
+      for (const ht of otherHomeTransporters) {
+        if (remaining <= 0) break;
         if (ht.cargo[good]) {
-          const take = Math.min(ht.cargo[good] || 0, toDeduct);
+          const take = Math.min(ht.cargo[good] || 0, remaining);
           ht.cargo[good] = (ht.cargo[good] || 0) - take;
           if (ht.cargo[good]! <= 0) delete ht.cargo[good];
-          toDeduct -= take;
+          remaining -= take;
         }
+      }
+    }
+    return requestedQty - remaining;
+  };
+
+  const spentBreakdown: string[] = [];
+
+  if (paymentGoods !== undefined) {
+    for (const [rawGood, rawQty] of Object.entries(paymentGoods)) {
+      const qty = rawQty || 0;
+      if (qty <= 0) continue;
+      const good = rawGood as GoodType;
+      const spent = deductGoodAtHome(good, qty);
+      if (spent > 0) {
+        spentBreakdown.push(`${spent} ${GOOD_DETAILS[good].name}`);
+      }
+    }
+  } else {
+    let toDeduct = check.goodsCost;
+    // Spend goods using canonical priority: preferred bricks/stone/raw first before high-VP goods
+    for (const good of WONDER_SPEND_PRIORITY) {
+      if (toDeduct <= 0) break;
+      const spent = deductGoodAtHome(good, toDeduct);
+      if (spent > 0) {
+        spentBreakdown.push(`${spent} ${GOOD_DETAILS[good].name}`);
+        toDeduct -= spent;
       }
     }
   }
@@ -954,10 +1128,12 @@ export function executeBuildWonder(
   calculateScores(state);
   const scoreAfter = calculatePlayerScore(state, playerId);
   const deltaVp = scoreAfter - scoreBefore;
+  const spentLabel =
+    spentBreakdown.length > 0 ? spentBreakdown.join(', ') : `${check.goodsCost} good(s)`;
 
   addLog(
     state,
-    `Laid ${amount}x Brick(s) into Wonder Tier ${check.targetTier + 1} (spent ${check.goodsCost} good(s), ${deltaVp >= 0 ? `+${deltaVp}` : deltaVp} VP)`,
+    `Laid ${amount}x Brick(s) into Wonder Tier ${check.targetTier + 1} (spent ${spentLabel}, ${deltaVp >= 0 ? `+${deltaVp}` : deltaVp} VP)`,
     playerId
   );
 

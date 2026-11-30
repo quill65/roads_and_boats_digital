@@ -258,7 +258,12 @@ export type GameAction =
       mineVariant?: 'default' | 'specialized' | 'enlarged';
       mineSpecialization?: 'gold' | 'iron';
     }
-  | { type: 'BUILD_WONDER'; transporterId: string; amount: number }
+  | {
+      type: 'BUILD_WONDER';
+      transporterId: string;
+      amount: number;
+      paymentGoods?: Partial<Record<GoodType, number>>;
+    }
   | {
       type: 'RESEARCH_TECH';
       hexId: string;

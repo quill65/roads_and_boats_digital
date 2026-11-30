@@ -3,6 +3,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
+import type { User } from 'firebase/auth';
 import { MAP_PRESETS, ScenarioMapSetId } from '../game/maps';
 import { SCENARIO_MAP_SETS } from '../game/scenarios';
 import { BOT_PROFILES, DEFAULT_BOT_PROFILE_ID, isElevatedPrivilegedPlayer } from '../game/engine';
@@ -53,6 +54,11 @@ interface MultiplayerLobbyProps {
   onOpenPlayerAid: () => void;
   onOpenSolitaire?: () => void;
   onOpenGameRules?: () => void;
+  firebaseUser?: User | null;
+  isCloudSyncing?: boolean;
+  refreshNonce?: number;
+  onCloudSignIn?: () => Promise<void> | void;
+  onCloudSignOut?: () => Promise<void> | void;
 }
 
 export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
@@ -66,6 +72,11 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   onOpenPlayerAid,
   onOpenSolitaire,
   onOpenGameRules,
+  firebaseUser,
+  isCloudSyncing,
+  refreshNonce = 0,
+  onCloudSignIn,
+  onCloudSignOut,
 }) => {
   const [gamesList, setGamesList] = useState<LobbyGameSummary[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -109,7 +120,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
     fetchGames();
     const interval = setInterval(fetchGames, 4000);
     return () => clearInterval(interval);
-  }, []);
+  }, [refreshNonce]);
 
   useEffect(() => {
     if (!showAboutModal) return;
@@ -254,6 +265,33 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             onOpenTutorial={onStartTutorial}
             onOpenGameRules={onOpenGameRules}
           />
+          {onCloudSignIn && !firebaseUser && (
+            <button
+              type="button"
+              onClick={onCloudSignIn}
+              disabled={isCloudSyncing}
+              className="px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-sky-200 hover:text-white bg-sky-950/60 border border-sky-700/70 hover:bg-sky-900/70 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 disabled:opacity-60"
+              title="Sign in with Google to save & restore matches and solo games across code updates and devices"
+            >
+              <span>☁️</span>
+              <span>{isCloudSyncing ? 'Syncing...' : 'Cloud Save'}</span>
+            </button>
+          )}
+          {firebaseUser && onCloudSignOut && (
+            <button
+              type="button"
+              onClick={onCloudSignOut}
+              disabled={isCloudSyncing}
+              className="px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-emerald-200 hover:text-white bg-emerald-950/50 border border-emerald-700/60 hover:bg-slate-800 hover:border-slate-600 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+              title={`Cloud Save enabled for ${firebaseUser.email || firebaseUser.displayName || 'Google account'}. Click to sign out.`}
+            >
+              <span>☁️</span>
+              <span className="max-w-[110px] truncate">
+                {firebaseUser.displayName?.split(' ')[0] || firebaseUser.email?.split('@')[0] || 'Saved'}
+              </span>
+              <span className="text-[10px] text-slate-400">· Sign out</span>
+            </button>
+          )}
           <button
             onClick={() => setShowCreateModal(true)}
             className="px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow sm:ml-auto xl:ml-0"

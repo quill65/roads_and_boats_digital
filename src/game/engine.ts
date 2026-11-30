@@ -64,6 +64,8 @@ export {
   executeBuildFactory,
   canBuildWonder,
   executeBuildWonder,
+  getWonderAccessibleHomeGoods,
+  WONDER_SPEND_PRIORITY,
   canResearchTech,
   executeResearchTech,
   getEligibleResearchSites,
