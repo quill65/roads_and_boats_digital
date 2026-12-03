@@ -40,6 +40,7 @@ import {
   executeReplenishMine,
   executeResearchTech,
   findExistingPlayer,
+  getAccessibleSidesOnHex,
   getBestAccessibleSide,
   getDryRoadGeometry,
   getEligibleResearchSites,
@@ -53,6 +54,7 @@ import {
   getRiverBankRoadGeometry,
   getRiverBridgeGeometry,
   getRiverEdgeBankPairs,
+  getRoundReminder,
   getTransporterCargoWeight,
   getTransporterSide,
   getWonderAccessibleHomeGoods,
@@ -66,6 +68,7 @@ import {
   restoreSoloBookmark,
   runBotTurn,
   runProductionPhase,
+  shouldUpgradeSoloServerState,
   undoMove,
   willAdvanceFromWonderRunProduction,
 } from './engine';
@@ -1244,6 +1247,67 @@ export function testWonderAndScoring(): TestResult {
     }
     details.push('✓ Explicit Wonder payment selection verified (custom ground + cargo spend preserved unchosen stone)');
 
+    // 6. Verify Penultimate Round & Final Round reminders + wealth-on-transporter scoring rule
+    const reminderGame = createTestGame();
+    reminderGame.maxRounds = 4;
+    reminderGame.round = 2;
+    reminderGame.phase = 'WONDER';
+    if (getRoundReminder(reminderGame) !== null) {
+      throw new Error('Expected no round reminder during round 2 of 4');
+    }
+
+    // Advance Round 2 WONDER -> Round 3 PRODUCTION (penultimate round)
+    advancePhase(reminderGame);
+    const penultimateReminder = getRoundReminder(reminderGame);
+    if (
+      !penultimateReminder ||
+      penultimateReminder.kind !== 'penultimate' ||
+      !penultimateReminder.message.toLowerCase().includes('next production phase')
+    ) {
+      throw new Error(`Expected penultimate round reminder at round 3/4, got ${JSON.stringify(penultimateReminder)}`);
+    }
+    if (!reminderGame.logs[0]?.message.toLowerCase().includes('next production phase')) {
+      throw new Error(`Expected penultimate reminder log entry, got ${reminderGame.logs[0]?.message}`);
+    }
+
+    // Advance through Round 3 -> Round 4 PRODUCTION (last round)
+    advancePhase(reminderGame); // -> MOVEMENT
+    advancePhase(reminderGame); // -> BUILDING
+    advancePhase(reminderGame); // -> WONDER
+    advancePhase(reminderGame); // -> Round 4 PRODUCTION
+    const lastRoundReminder = getRoundReminder(reminderGame);
+    if (
+      !lastRoundReminder ||
+      lastRoundReminder.kind !== 'last' ||
+      !lastRoundReminder.message.toLowerCase().includes('gold') ||
+      !lastRoundReminder.message.toLowerCase().includes('coin') ||
+      !lastRoundReminder.message.toLowerCase().includes('stock') ||
+      !lastRoundReminder.message.toLowerCase().includes('transporter')
+    ) {
+      throw new Error(`Expected last round wealth-loading reminder at round 4/4, got ${JSON.stringify(lastRoundReminder)}`);
+    }
+    if (!reminderGame.logs[0]?.message.toLowerCase().includes('loaded onto transporters')) {
+      throw new Error(`Expected final round reminder log entry, got ${reminderGame.logs[0]?.message}`);
+    }
+
+    // Verify Gold/Coins/Stocks only count for VPs when loaded on transporters
+    const rP1 = reminderGame.players[0];
+    const rDonkey = Object.values(reminderGame.transporters).find(t => t.ownerId === rP1.id)!;
+    Object.values(reminderGame.transporters)
+      .filter(t => t.ownerId === rP1.id)
+      .forEach(t => {
+        t.cargo = {};
+      });
+    reminderGame.hexes[rP1.homeHexId].goods = { gold: 1, coin: 1, stock: 1 };
+    calculateScores(reminderGame);
+    const unloadedScore = rP1.score;
+    rDonkey.cargo = { gold: 1, coin: 1, stock: 1 };
+    calculateScores(reminderGame);
+    if (rP1.score - unloadedScore !== 170) {
+      throw new Error(`Expected Gold(10)+Coin(40)+Stock(120)=170 VP only when loaded on transporter, got delta ${rP1.score - unloadedScore}`);
+    }
+    details.push('✓ Penultimate & final round reminders and wealth-on-transporter VP rule verified');
+
     return {
       id: 'wonder_and_scoring',
       category: 'Monument & Scoring',
@@ -1754,15 +1818,99 @@ export function testSolitaireScenarioRules(): TestResult {
     ], { isSolitaire: true, scenarioId: 'mesopotamia', maxRounds: 10 });
     checkSoloEnd(solo10, 10);
 
-    // Verify a single-player-so-far multiplayer lobby room remains non-solitaire so others can join
+    // Verify single-player mining rule: mine produces whichever ore it has the most of; Gold if equal
+    const soloMineGame = createInitialGame('Solo Mine Determinism', 'scenario_mesopotamia', [
+      { name: 'Solo Sovereign', isAI: false },
+    ], { isSolitaire: true, scenarioId: 'mesopotamia', maxRounds: 20 });
+    const soloMountain = Object.values(soloMineGame.hexes).find(h => h.terrain === 'mountain');
+    if (!soloMountain) {
+      throw new Error('Expected at least one mountain hex in Mesopotamia for solo mine test');
+    }
+    const verifySoloMineSequence = (
+      initialPool: { gold: number; iron: number },
+      expectedSeq: Array<'gold' | 'iron'>
+    ) => {
+      soloMountain.building = {
+        id: 'b_solo_mine_test',
+        type: 'mine',
+        ownerId: soloMineGame.players[0].id,
+        builtRound: 1,
+        minePool: { ...initialPool },
+      };
+      soloMountain.goods = {};
+      soloMountain.goodsBySide = {};
+      const actualSeq: Array<'gold' | 'iron'> = [];
+      for (let i = 0; i < expectedSeq.length + 1; i++) {
+        const gBefore = soloMountain.goods.gold || 0;
+        const iBefore = soloMountain.goods.iron || 0;
+        runProductionPhase(soloMineGame);
+        const gDiff = (soloMountain.goods.gold || 0) - gBefore;
+        const iDiff = (soloMountain.goods.iron || 0) - iBefore;
+        if (i < expectedSeq.length) {
+          if (gDiff === 1 && iDiff === 0) actualSeq.push('gold');
+          else if (iDiff === 1 && gDiff === 0) actualSeq.push('iron');
+          else {
+            throw new Error(
+              `Unexpected single-player mine output on step ${i + 1}: +${gDiff}G / +${iDiff}I`
+            );
+          }
+        } else if (gDiff !== 0 || iDiff !== 0) {
+          throw new Error('Depleted single-player mine should produce nothing');
+        }
+      }
+      if (actualSeq.join(',') !== expectedSeq.join(',')) {
+        throw new Error(
+          `Single-player mine pool (${initialPool.gold}G/${initialPool.iron}I) produced [${actualSeq.join(', ')}], expected [${expectedSeq.join(', ')}]`
+        );
+      }
+    };
+    verifySoloMineSequence(
+      { gold: 3, iron: 3 },
+      ['gold', 'iron', 'gold', 'iron', 'gold', 'iron']
+    );
+    verifySoloMineSequence(
+      { gold: 1, iron: 3 },
+      ['iron', 'iron', 'gold', 'iron']
+    );
+    verifySoloMineSequence(
+      { gold: 3, iron: 1 },
+      ['gold', 'gold', 'gold', 'iron']
+    );
+    verifySoloMineSequence(
+      { gold: 0, iron: 4 },
+      ['iron', 'iron', 'iron', 'iron']
+    );
+
+    // Verify a single-player-so-far multiplayer lobby room remains non-solitaire so others can join,
+    // while still applying the single-player mine rule while only 1 player is in the game
     const openMultiplayer = createInitialGame('Open Valley Room', 'river_valley', [
       { name: 'Host', isAI: false },
     ]);
     if (openMultiplayer.isSolitaire) {
       throw new Error('Multiplayer map with 1 initial player should remain joinable (isSolitaire=false)');
     }
+    const openMountain = Object.values(openMultiplayer.hexes).find(h => h.terrain === 'mountain');
+    if (openMountain) {
+      openMountain.building = {
+        id: 'b_1p_mine',
+        type: 'mine',
+        ownerId: openMultiplayer.players[0].id,
+        builtRound: 1,
+        minePool: { gold: 2, iron: 3 },
+      };
+      openMountain.goods = {};
+      openMountain.goodsBySide = {};
+      runProductionPhase(openMultiplayer);
+      if ((openMountain.goods.iron || 0) !== 1 || (openMountain.goods.gold || 0) !== 0) {
+        throw new Error('1-player game mine with 2G/3I should deterministically produce Iron first');
+      }
+      runProductionPhase(openMultiplayer);
+      if ((openMountain.goods.gold || 0) !== 1 || (openMountain.goods.iron || 0) !== 1) {
+        throw new Error('1-player game mine with equal 2G/2I should deterministically produce Gold');
+      }
+    }
 
-    details.push(`Verified all ${SOLITAIRE_SCENARIOS.length} pre-made solo scenarios, 20-round/10-round solo limits, & reconnectSoloPlayer strictly enforce rules`);
+    details.push(`Verified all ${SOLITAIRE_SCENARIOS.length} pre-made solo scenarios, 1-player deterministic mining rule (majority ore, Gold on tie), 20-round/10-round solo limits, & reconnectSoloPlayer`);
 
     // Verify all 4 Scenario Map Sets and all 33 non-duplicate scenarios have valid maps, author/publisher attributions, and unique names
     if (SCENARIO_MAP_SETS.length !== 4) {
@@ -3278,6 +3426,260 @@ function testPrivateMapNotesCrudAndPrivacy(): TestResult {
   }
 }
 
+export function testFinalRoundNonRepeatAndRestoreGuard(): TestResult {
+  const start = performance.now();
+  const details: string[] = [];
+
+  try {
+    const game = createInitialGame(
+      'Final Round Guard',
+      'scenario_small_world_s22',
+      [{ name: 'Solo Sovereign', isAI: false, clientId: 'client_guard' }],
+      { isSolitaire: true, scenarioId: 'small_world_s22', maxRounds: 3 }
+    );
+
+    // Advance cleanly from Round 1 to Round 3 WONDER
+    while (!(game.round === 3 && game.phase === 'WONDER')) {
+      advancePhase(game);
+    }
+    if (willAdvanceFromWonderRunProduction(game)) {
+      throw new Error('Expected willAdvanceFromWonderRunProduction to be false on final round WONDER');
+    }
+
+    // Complete Round 3 WONDER -> COMPLETED
+    advancePhase(game);
+    const getPhase = (s: typeof game) => s.phase;
+    if (game.round !== 3 || getPhase(game) !== 'COMPLETED' || game.status !== 'finished') {
+      throw new Error(`Expected COMPLETED at round 3, got R${game.round} ${getPhase(game)} (${game.status})`);
+    }
+    const logCountAtCompletion = game.logs.length;
+
+    // Repeated advancePhase calls after completion must not re-run or advance Round 3
+    advancePhase(game);
+    advancePhase(game);
+    if (
+      game.round !== 3 ||
+      getPhase(game) !== 'COMPLETED' ||
+      game.status !== 'finished' ||
+      game.logs.length !== logCountAtCompletion
+    ) {
+      throw new Error('advancePhase mutated or repeated a COMPLETED final round');
+    }
+    details.push('✓ Verified final round transitions cleanly to COMPLETED and never repeats');
+
+    // reconnectSoloPlayer on an already-connected game must preserve updatedAt
+    const prevUpdatedAt = game.updatedAt;
+    reconnectSoloPlayer(game);
+    if (game.updatedAt !== prevUpdatedAt) {
+      throw new Error('reconnectSoloPlayer needlessly mutated updatedAt on connected solo state');
+    }
+    details.push('✓ Verified reconnectSoloPlayer preserves updatedAt when already connected');
+
+    // Clock-skewed older Round 3 PRODUCTION snapshot must NEVER overwrite COMPLETED or Round 3 WONDER
+    const staleRound3Prod = {
+      ...game,
+      round: 3,
+      phase: 'PRODUCTION' as const,
+      status: 'playing' as const,
+      updatedAt: game.updatedAt + 60_000,
+    };
+    if (shouldUpgradeSoloServerState(staleRound3Prod, game, 'client_guard')) {
+      throw new Error('Restore guard allowed stale unfinished snapshot to overwrite COMPLETED game!');
+    }
+
+    const liveRound3Wonder = {
+      ...game,
+      round: 3,
+      phase: 'WONDER' as const,
+      status: 'playing' as const,
+      updatedAt: 10_000,
+    };
+    if (
+      shouldUpgradeSoloServerState(
+        { ...liveRound3Wonder, phase: 'PRODUCTION', updatedAt: 99_999 },
+        liveRound3Wonder,
+        'client_guard'
+      )
+    ) {
+      throw new Error('Restore guard allowed earlier phase in final round to roll back WONDER!');
+    }
+    if (
+      !shouldUpgradeSoloServerState(
+        { ...liveRound3Wonder, phase: 'COMPLETED', status: 'finished', updatedAt: 12_000 },
+        liveRound3Wonder,
+        'client_guard'
+      )
+    ) {
+      throw new Error('Restore guard unexpectedly blocked genuine forward progress to COMPLETED');
+    }
+    details.push('✓ Verified monotonic restore guard prevents clock-skew rollbacks on final round');
+
+    return {
+      id: 'final_round_non_repeat_and_restore_guard',
+      category: 'Persistence & Endgame',
+      name: 'Final Round Completion & Anti-Rollback Restore Guard',
+      passed: true,
+      durationMs: Math.round(performance.now() - start),
+      details,
+    };
+  } catch (err: any) {
+    return {
+      id: 'final_round_non_repeat_and_restore_guard',
+      category: 'Persistence & Endgame',
+      name: 'Final Round Completion & Anti-Rollback Restore Guard',
+      passed: false,
+      durationMs: Math.round(performance.now() - start),
+      details,
+      error: err.message,
+    };
+  }
+}
+
+/**
+ * TEST 19: Round-Start & Movement-Entry Transporter Move Refresh
+ */
+function testRoundStartTransporterMovesRefresh(): TestResult {
+  const start = performance.now();
+  const details: string[] = [];
+
+  try {
+    const game = createInitialGame(
+      'Transporter Refresh Audit',
+      'scenario_small_world_s22',
+      [{ name: 'Solo Tester', isAI: false }],
+      { maxRounds: 5 }
+    );
+    const player = game.players[0];
+    const homeHex = game.hexes[player.homeHexId];
+
+    // Pick an unroaded land hex with no incident roads
+    const unroadedHex = Object.values(game.hexes).find(h => {
+      if (h.terrain === 'water') return false;
+      return !doesSideTouchRoad(game, h.id, 0);
+    }) || homeHex;
+
+    // Add an unroaded Wagon and Truck alongside existing Donkeys, and exhaust all moves
+    const wagonId = 't_test_unroaded_wagon';
+    const truckId = 't_test_unroaded_truck';
+    game.transporters[wagonId] = {
+      id: wagonId,
+      ownerId: player.id,
+      type: 'wagon',
+      hexId: unroadedHex.id,
+      side: 0,
+      cargo: {},
+      movesLeft: 0,
+      maxMoves: 0,
+      capacity: 3,
+    };
+    game.transporters[truckId] = {
+      id: truckId,
+      ownerId: player.id,
+      type: 'truck',
+      hexId: unroadedHex.id,
+      side: 0,
+      cargo: {},
+      movesLeft: 0,
+      maxMoves: 0,
+      capacity: 6,
+    };
+    Object.values(game.transporters).forEach(t => {
+      t.movesLeft = 0;
+    });
+
+    // Advance Round 1 -> Round 2 PRODUCTION -> Round 2 MOVEMENT
+    advancePhase(game); // R1 MOVEMENT
+    advancePhase(game); // R1 BUILDING
+    advancePhase(game); // R1 WONDER
+    advancePhase(game); // R2 PRODUCTION (runs runProductionPhase)
+
+    for (const t of Object.values(game.transporters)) {
+      if (t.movesLeft <= 0 || t.movesLeft !== t.maxMoves) {
+        throw new Error(
+          `Transporter ${t.type} (${t.id}) started Round 2 PRODUCTION with exhausted/stale moves: ${t.movesLeft}/${t.maxMoves}`
+        );
+      }
+    }
+    if (game.transporters[wagonId].movesLeft !== 3 || game.transporters[truckId].movesLeft !== 4) {
+      throw new Error(
+        `Expected unroaded Wagon=3/3 and Truck=4/4, got Wagon=${game.transporters[wagonId].movesLeft}/${game.transporters[wagonId].maxMoves}, Truck=${game.transporters[truckId].movesLeft}/${game.transporters[truckId].maxMoves}`
+      );
+    }
+    details.push('✓ Verified all transporters (including unroaded Wagon/Truck) refresh to >0 moves at round start');
+
+    // Simulate a stale 0-move transporter during PRODUCTION and confirm entering MOVEMENT refreshes it
+    const firstDonkey = Object.values(game.transporters).find(t => t.type === 'donkey')!;
+    firstDonkey.movesLeft = 0;
+    advancePhase(game); // R2 PRODUCTION -> R2 MOVEMENT
+
+    if (firstDonkey.movesLeft <= 0 || firstDonkey.movesLeft !== firstDonkey.maxMoves) {
+      throw new Error(
+        `Expected PRODUCTION -> MOVEMENT to refresh stale donkey moves, got ${firstDonkey.movesLeft}/${firstDonkey.maxMoves}`
+      );
+    }
+    details.push('✓ Verified entering MOVEMENT phase guarantees fresh moves for every transporter');
+
+    // Verify unroaded Wagon still cannot move off-road and reports road-only rule (not exhausted)
+    const adjLand = Object.values(game.hexes).find(h => {
+      if (h.id === unroadedHex.id || h.terrain === 'water') return false;
+      const dq = Math.abs(h.q - unroadedHex.q);
+      const dr = Math.abs(h.r - unroadedHex.r);
+      const ds = Math.abs((h.q + h.r) - (unroadedHex.q + unroadedHex.r));
+      return Math.max(dq, dr, ds) === 1;
+    });
+    if (adjLand) {
+      const check = canMoveTransporter(game, wagonId, adjLand.id, player.id);
+      if (check.valid) {
+        throw new Error('Unroaded Wagon should still be blocked from moving off-road');
+      }
+      if (check.reason?.toLowerCase().includes('no moves')) {
+        throw new Error(`Unroaded Wagon returned misleading exhausted reason: ${check.reason}`);
+      }
+    }
+    details.push('✓ Verified unroaded Wagon remains road-only without falsely appearing exhausted');
+
+    // Verify railroad crossing a split river hex connects banks in getAccessibleSidesOnHex
+    const riverGame = createInitialGame(
+      'Railroad River Split Check',
+      'scenario_mesopotamia',
+      [{ name: 'Solo Tester', isAI: false }],
+      { maxRounds: 5 }
+    );
+    const splitHex = Object.values(riverGame.hexes).find(
+      h => getHexSideLayout(riverGame, h.id).isSplit
+    );
+    if (splitHex) {
+      const layout = getHexSideLayout(riverGame, splitHex.id);
+      const firstRiverEdge = riverGame.edges[layout.riverExits[0].edgeId];
+      firstRiverEdge.isRailroad = true;
+      const acc = getAccessibleSidesOnHex(riverGame, splitHex.id, 0);
+      if (acc.size < 2) {
+        throw new Error('Expected railroad crossing a split river edge to connect flanking banks');
+      }
+    }
+    details.push('✓ Verified railroads across split river edges connect banks for movement and road checks');
+
+    return {
+      id: 'round_start_transporter_moves_refresh',
+      category: 'Movement & Rules',
+      name: 'Round-Start & Movement-Entry Transporter Move Refresh',
+      passed: true,
+      durationMs: Math.round(performance.now() - start),
+      details,
+    };
+  } catch (err: any) {
+    return {
+      id: 'round_start_transporter_moves_refresh',
+      category: 'Movement & Rules',
+      name: 'Round-Start & Movement-Entry Transporter Move Refresh',
+      passed: false,
+      durationMs: Math.round(performance.now() - start),
+      details,
+      error: err.message,
+    };
+  }
+}
+
 /**
  * Run the entire test suite and return aggregate metrics
  */
@@ -3301,6 +3703,8 @@ export function runAllGameSimulations(): SimulationSuiteResult {
     testLoadedCargoBuildAndProduction(),
     testSoloBookmarksExactState(),
     testPrivateMapNotesCrudAndPrivacy(),
+    testFinalRoundNonRepeatAndRestoreGuard(),
+    testRoundStartTransporterMovesRefresh(),
   ];
 
   const passed = tests.filter(t => t.passed).length;

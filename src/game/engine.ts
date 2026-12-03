@@ -6,11 +6,13 @@ export type { CreateGameOptions } from './engine/setup';
 export {
   canDeleteMatch,
   canRenameMatch,
+  compareGameProgress,
   createInitialGame,
   findExistingPlayer,
   generateGameCode,
   getActiveHumanPlayers,
   isElevatedPrivilegedPlayer,
+  isGameCompletedState,
   isHexGameCode,
   isOnlyActivePlayerRemaining,
   isPlayerMatchStarter,
@@ -19,6 +21,7 @@ export {
   reconnectSoloPlayer,
   resignPlayer,
   sanitizeUniquePlayers,
+  shouldUpgradeSoloServerState,
 } from './engine/setup';
 
 export {
@@ -78,11 +81,18 @@ export {
   getBuilderAccessibleSides,
 } from './engine/building';
 
-export type { ProductionPhaseOptions, TransporterProductionCandidate } from './engine/production';
+export type {
+  ProductionPhaseOptions,
+  RoundReminderInfo,
+  RoundReminderKind,
+  TransporterProductionCandidate,
+} from './engine/production';
 export {
   runProductionPhase,
+  refreshTransporterMoves,
   advancePhase,
   getProductionCargoCandidates,
+  getRoundReminder,
   willAdvanceFromWonderRunProduction,
 } from './engine/production';
 export type { BotProfileDefinition } from './engine/bot';

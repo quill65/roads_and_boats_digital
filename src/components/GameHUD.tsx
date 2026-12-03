@@ -2,7 +2,7 @@
  * Game Heads-Up Display (HUD): Top Navigation, Phase Controls, Scoreboard, and Actions
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { GameState, GoodType, Phase, Transporter } from '../game/types';
 import {
   BUILDING_SPECS,
@@ -22,6 +22,7 @@ import {
   getTransporterSide,
   isOnlyActivePlayerRemaining,
   isSoloGameState,
+  willAdvanceFromWonderRunProduction,
 } from '../game/engine';
 import { sounds } from '../utils/soundEffects';
 import { LearningRefsMenu } from './LearningRefsMenu';
@@ -43,6 +44,7 @@ interface GameHUDProps {
   onOpenPlayerAid: () => void;
   onOpenHistory: () => void;
   onOpenBookmarks?: () => void;
+  onOpenGameOver?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onLeaveMatch: () => void;
@@ -82,6 +84,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onOpenPlayerAid,
   onOpenHistory,
   onOpenBookmarks,
+  onOpenGameOver,
   onUndo,
   onRedo,
   onLeaveMatch,
@@ -110,8 +113,30 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [editedName, setEditedName] = useState('');
   const [isSavingName, setIsSavingName] = useState(false);
   const [showMobileScores, setShowMobileScores] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
   const [selectedCargoSide, setSelectedCargoSide] = useState<number>(0);
   const [isUnitLegendCollapsed, setIsUnitLegendCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (!showMobileMenu) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setShowMobileMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMobileMenu(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showMobileMenu]);
 
   const handleCopyGameCode = async () => {
     try {
@@ -324,6 +349,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     }
   };
 
+  const willEndGameOnAdvance =
+    gameState.phase === 'WONDER' && !willAdvanceFromWonderRunProduction(gameState);
+
   const getNextPhaseActionLabel = (phase: Phase) => {
     switch (phase) {
       case 'PRODUCTION':
@@ -333,7 +361,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       case 'BUILDING':
         return 'Proceed to Wonder Phase →';
       case 'WONDER':
-        return 'Complete Round & Produce →';
+        return willEndGameOnAdvance
+          ? 'Finish Game & Final Score →'
+          : 'Complete Round & Produce →';
       case 'COMPLETED':
         return 'Game Over';
     }
@@ -343,82 +373,40 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     <>
       {/* 1 & 2. Top HUD Bar + Dynamic Below-Header Overlays (Scoreboard & Road Mode Banner) */}
       <div className="absolute top-0 left-0 right-0 z-30 pointer-events-none flex flex-col">
-        <header className="pointer-events-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-2 sm:px-4 lg:px-5 py-1.5 sm:py-2 bg-slate-950/90 backdrop-blur-md border-b border-slate-800 shadow-md">
-          {/* Left: Back, Match Controls & Game Info */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
-            <button
-              onClick={onLeaveMatch}
-              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-colors whitespace-nowrap"
-            >
-              ← Lobby
-            </button>
-            {isObserving ? (
-              <span className="flex items-center gap-1 px-2 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold text-sky-300 bg-sky-950/50 border border-sky-700/70 whitespace-nowrap">
-                <span>👁️</span>
-                <span>Observing</span>
-              </span>
-            ) : activePlayer?.resigned ? (
-              <span className="flex items-center gap-1 px-2 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold text-rose-300 bg-rose-950/50 border border-rose-800/70 whitespace-nowrap">
-                <span>🏳️</span>
-                <span>Resigned</span>
-              </span>
-            ) : (
-              <button
-                onClick={() => setConfirmAction('resign')}
-                className="flex items-center gap-1 px-2 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold text-rose-300 hover:text-white bg-rose-950/50 border border-rose-800/70 hover:bg-rose-900/70 transition-colors whitespace-nowrap"
-                title={
-                  willResignRemoveMatch
-                    ? 'Resign and remove match (you are the only active player)'
-                    : 'Resign from this match'
-                }
-              >
-                <span>🏳️</span>
-                <span>Resign</span>
-              </button>
-            )}
-            {canDeleteMatch && onDeleteMatch && (
-              <button
-                onClick={() => setConfirmAction('delete')}
-                className="flex items-center gap-1 px-2 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold text-red-300 hover:text-white bg-red-950/50 border border-red-800/70 hover:bg-red-900/70 transition-colors whitespace-nowrap"
-                title="Delete this match permanently (Match Starter only)"
-              >
-                <span>🗑️</span>
-                <span>Delete</span>
-              </button>
-            )}
-            {originalMatchId && onReturnToOriginalMatch && (
-              <button
-                onClick={onReturnToOriginalMatch}
-                className="flex items-center gap-1 px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold text-amber-300 hover:text-white bg-amber-950/90 border border-amber-600 hover:bg-amber-900 transition-all shadow-md animate-pulse whitespace-nowrap"
-                title="Return to your main game match"
-              >
-                <span>↩️</span>
-                <span>Return to Match</span>
-              </button>
-            )}
-            <div className="min-w-0">
-              <div className="flex items-center gap-1">
+        <header className="pointer-events-auto bg-slate-950/92 backdrop-blur-md border-b border-slate-800 shadow-md">
+          {/* Compact Mobile & Tablet Header (< lg): 2 slim non-wrapping rows + Game Menu */}
+          <div className="lg:hidden px-2 py-1 flex flex-col gap-1">
+            {/* Row 1: Back, Match Name/Round/Phase, Score Toggle & Menu */}
+            <div className="flex items-center justify-between gap-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <button
+                  onClick={onLeaveMatch}
+                  aria-label="Return to Lobby"
+                  title="Return to Lobby"
+                  className="px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-300 hover:text-white bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                >
+                  ← <span className="hidden sm:inline">Lobby</span>
+                </button>
+
                 {isEditingName ? (
-                  <form onSubmit={handleSaveRename} className="flex items-center gap-1">
+                  <form onSubmit={handleSaveRename} className="flex items-center gap-1 min-w-0 flex-1">
                     <input
                       type="text"
                       value={editedName}
                       onChange={e => setEditedName(e.target.value)}
                       onKeyDown={e => {
-                        if (e.key === 'Escape') {
-                          setIsEditingName(false);
-                        }
+                        if (e.key === 'Escape') setIsEditingName(false);
                       }}
                       maxLength={40}
                       autoFocus
                       disabled={isSavingName}
-                      className="px-2 py-0.5 text-xs font-bold text-white bg-slate-900 border border-amber-400 rounded-md focus:outline-none w-36 sm:w-44"
+                      className="px-2 py-0.5 text-xs font-bold text-white bg-slate-900 border border-amber-400 rounded-md focus:outline-none min-w-0 flex-1 max-w-[160px]"
                       placeholder="Game name"
                     />
                     <button
                       type="submit"
                       disabled={isSavingName || !editedName.trim()}
-                      className="px-1.5 py-0.5 text-[10px] font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded disabled:opacity-50"
+                      className="px-1.5 py-0.5 text-[10px] font-bold text-slate-950 bg-amber-400 rounded disabled:opacity-50 shrink-0"
                       title="Save game name"
                     >
                       ✓
@@ -427,234 +415,649 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       type="button"
                       onClick={() => setIsEditingName(false)}
                       disabled={isSavingName}
-                      className="px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 hover:text-white bg-slate-800 rounded"
+                      className="px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 bg-slate-800 rounded shrink-0"
                       title="Cancel rename"
                     >
                       ✕
                     </button>
                   </form>
                 ) : (
-                  <>
-                    <h1 className="text-xs sm:text-sm font-bold font-serif-title text-white tracking-wide truncate max-w-[140px] sm:max-w-[200px]">
-                      {gameState.name}
-                    </h1>
-                    {!isReadOnly && onRenameMatch && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditedName(gameState.name);
-                          setIsEditingName(true);
-                        }}
-                        className="text-[11px] text-slate-400 hover:text-amber-300 transition-colors px-0.5"
-                        title="Name / rename this game"
-                      >
-                        ✏️
-                      </button>
-                    )}
-                  </>
-                )}
-                {gameState.isSolitaire && (
-                  <span
-                    className="text-[9px] sm:text-[10px] font-semibold text-amber-300 bg-amber-950/70 border border-amber-600/60 px-1.5 rounded shrink-0"
-                    title="Solo game: strictly 1 human player only (zero bots)"
-                  >
-                    Solo
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <h1 className="text-xs font-bold font-serif-title text-white tracking-wide truncate">
+                        {gameState.name}
+                      </h1>
+                      {gameState.isSolitaire && (
+                        <span className="text-[9px] font-semibold text-amber-300 bg-amber-950/70 border border-amber-600/60 px-1 rounded shrink-0">
+                          Solo
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 text-[10px] text-slate-400 font-mono-numbers leading-tight">
+                      <span>R{gameState.round}/{gameState.maxRounds}</span>
+                      <span className="px-1 rounded bg-amber-400 text-slate-950 font-sans font-extrabold text-[8.5px] tracking-wide">
+                        {gameState.phase}
+                      </span>
+                    </div>
+                  </div>
                 )}
               </div>
-              <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-slate-400 font-mono-numbers">
-                <span>R{gameState.round}/{gameState.maxRounds}</span>
-                <span className="md:hidden px-1.5 rounded bg-amber-400 text-slate-950 font-sans font-extrabold text-[9px] tracking-wide">
-                  {gameState.phase}
-                </span>
-                <span>·</span>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {originalMatchId && onReturnToOriginalMatch && (
+                  <button
+                    onClick={onReturnToOriginalMatch}
+                    className="px-2 py-1 rounded-lg text-[10px] font-bold text-amber-300 bg-amber-950/90 border border-amber-600 animate-pulse whitespace-nowrap"
+                    title="Return to your main game match"
+                  >
+                    ↩️ Match
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={handleCopyGameCode}
-                  className="inline-flex items-center gap-1 px-1.5 rounded bg-slate-900 border border-slate-700 hover:border-amber-400/70 text-amber-200 font-mono text-[10px] transition-colors"
-                  title="Copy 8-digit hex Game Code to share"
+                  onClick={() => setShowMobileScores(prev => !prev)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors flex items-center gap-1 whitespace-nowrap ${
+                    showMobileScores
+                      ? 'bg-amber-400 text-slate-950 border-amber-300'
+                      : 'bg-slate-900 text-amber-300 border-slate-700 hover:bg-slate-800'
+                  }`}
+                  title="Show Leaderboard & Player VP"
                 >
-                  <span className="hidden sm:inline text-slate-400">Code:</span>
-                  <span className="font-bold tracking-wider">{gameState.id}</span>
-                  <span>{copiedCode ? '✓' : '📋'}</span>
+                  <span>🏆</span>
+                  <span>{activePlayer ? `${activePlayer.score}` : 'VP'}</span>
+                </button>
+
+                <div ref={mobileMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileMenu(prev => !prev)}
+                    aria-haspopup="menu"
+                    aria-expanded={showMobileMenu}
+                    aria-label="Open Game Menu"
+                    className={`px-2 py-1 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1 whitespace-nowrap ${
+                      showMobileMenu
+                        ? 'bg-amber-400 text-slate-950 border-amber-300'
+                        : 'bg-slate-900 text-slate-200 border-slate-700 hover:bg-slate-800'
+                    }`}
+                  >
+                    <span>☰</span>
+                    <span className="hidden sm:inline text-[11px]">Menu</span>
+                  </button>
+
+                  {showMobileMenu && (
+                    <div
+                      role="menu"
+                      aria-label="Game Menu"
+                      className="absolute right-0 top-full mt-1.5 z-50 w-64 max-w-[calc(100vw-1rem)] py-1.5 rounded-xl bg-slate-900/98 backdrop-blur-md border border-slate-700 shadow-2xl divide-y divide-slate-800/80"
+                    >
+                      {/* Match Info & Rename */}
+                      <div className="px-3 py-1.5 flex flex-col gap-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            Code: <strong className="text-amber-200">{gameState.id}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCopyGameCode}
+                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-amber-200 border border-slate-700"
+                          >
+                            {copiedCode ? 'Copied ✓' : '📋 Copy'}
+                          </button>
+                        </div>
+                        {!isReadOnly && onRenameMatch && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShowMobileMenu(false);
+                              setEditedName(gameState.name);
+                              setIsEditingName(true);
+                            }}
+                            className="w-full py-1.5 text-left text-xs font-semibold text-slate-200 hover:text-white flex items-center gap-2"
+                          >
+                            <span>✏️</span>
+                            <span>Rename Match</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Navigation & References */}
+                      <div className="py-1">
+                        {onOpenSolitaire && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShowMobileMenu(false);
+                              onOpenSolitaire();
+                            }}
+                            className="w-full px-3 py-1.5 text-left text-xs font-bold text-amber-300 hover:bg-slate-800 flex items-center gap-2"
+                          >
+                            <span>🗺️</span>
+                            <span>Scenarios &amp; Maps</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowMobileMenu(false);
+                            onOpenPlayerAid();
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs font-semibold text-amber-200 hover:bg-slate-800 flex items-center gap-2"
+                        >
+                          <span>📋</span>
+                          <span>Player Aid (Tech &amp; Builds)</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowMobileMenu(false);
+                            onOpenTutorial();
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs font-semibold text-amber-200 hover:bg-slate-800 flex items-center gap-2"
+                        >
+                          <span>🎓</span>
+                          <span>Interactive Tutorial</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShowMobileMenu(false);
+                            onOpenAlmanac();
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center gap-2"
+                        >
+                          <span>📖</span>
+                          <span>Game Rules &amp; Almanac</span>
+                        </button>
+                      </div>
+
+                      {/* Audio & Match State */}
+                      <div className="py-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            onToggleSound();
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs font-semibold text-slate-200 hover:bg-slate-800 flex items-center justify-between"
+                        >
+                          <span className="flex items-center gap-2">
+                            <span>{soundEnabled ? '🔔' : '🔕'}</span>
+                            <span>Sound Effects</span>
+                          </span>
+                          <span className="text-[10px] font-bold text-amber-300">
+                            {soundEnabled ? 'ON' : 'OFF'}
+                          </span>
+                        </button>
+
+                        {isObserving ? (
+                          <div className="px-3 py-1.5 text-xs font-semibold text-sky-300 flex items-center gap-2">
+                            <span>👁️</span>
+                            <span>Observing (Read-Only)</span>
+                          </div>
+                        ) : activePlayer?.resigned ? (
+                          <div className="px-3 py-1.5 text-xs font-semibold text-rose-300 flex items-center gap-2">
+                            <span>🏳️</span>
+                            <span>Resigned (View-Only)</span>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShowMobileMenu(false);
+                              setConfirmAction('resign');
+                            }}
+                            className="w-full px-3 py-1.5 text-left text-xs font-semibold text-rose-300 hover:bg-rose-950/50 flex items-center gap-2"
+                          >
+                            <span>🏳️</span>
+                            <span>Resign Match</span>
+                          </button>
+                        )}
+
+                        {canDeleteMatch && onDeleteMatch && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShowMobileMenu(false);
+                              setConfirmAction('delete');
+                            }}
+                            className="w-full px-3 py-1.5 text-left text-xs font-semibold text-red-300 hover:bg-red-950/50 flex items-center gap-2"
+                          >
+                            <span>🗑️</span>
+                            <span>Delete Match</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Row 2: High-Frequency Quick Board Tools (single non-wrapping row) */}
+            <div className="flex items-center justify-between gap-1 overflow-x-auto no-scrollbar pt-1 border-t border-slate-800/80">
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  disabled={isReadOnly || historyCount === 0}
+                  onClick={onUndo}
+                  className={`px-2 py-1 rounded-md text-[11px] font-bold transition-colors flex items-center gap-1 border whitespace-nowrap ${
+                    !isReadOnly && historyCount > 0
+                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-300'
+                      : 'bg-slate-900 text-slate-600 border-slate-800 cursor-not-allowed'
+                  }`}
+                  title={isReadOnly ? 'Read-only mode' : 'Undo Last Move'}
+                >
+                  <span>⤺</span>
+                  <span className="hidden sm:inline">Undo</span>
+                  {historyCount > 0 && (
+                    <span className="text-[9px] font-mono font-extrabold bg-slate-950 text-amber-300 px-1 rounded-full">
+                      {historyCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  disabled={isReadOnly || redoCount === 0}
+                  onClick={onRedo}
+                  className={`px-2 py-1 rounded-md text-[11px] font-bold transition-colors flex items-center gap-1 border whitespace-nowrap ${
+                    !isReadOnly && redoCount > 0
+                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                      : 'bg-slate-900 text-slate-600 border-slate-800 cursor-not-allowed'
+                  }`}
+                  title={isReadOnly ? 'Read-only mode' : 'Redo Reverted Move'}
+                >
+                  <span>⤻</span>
+                  <span className="hidden sm:inline">Redo</span>
+                </button>
+
+                <button
+                  onClick={onOpenHistory}
+                  className="px-2 py-1 rounded-md text-[11px] font-semibold text-slate-300 hover:text-white bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap"
+                  title="Move Memory & Log"
+                >
+                  <span>⏳</span>
+                  <span className="hidden sm:inline">Memory</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {!isObserving && activePlayerId && onToggleNoteMode && (
+                  <div className="inline-flex items-center rounded-md overflow-hidden border border-slate-700/80 shrink-0">
+                    <button
+                      type="button"
+                      onClick={onToggleNoteMode}
+                      className={`px-2 py-1 text-[11px] font-bold transition-colors flex items-center gap-1 whitespace-nowrap ${
+                        noteMode
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-slate-900 text-amber-200 hover:bg-slate-800'
+                      }`}
+                      title="Private Map Planning Notes"
+                    >
+                      <span>📝</span>
+                      <span className="hidden sm:inline">Notes</span>
+                      {mapNotesCount > 0 && (
+                        <span
+                          className={`text-[9px] font-mono font-extrabold px-1 rounded-full ${
+                            noteMode ? 'bg-slate-950 text-amber-300' : 'bg-amber-400 text-slate-950'
+                          }`}
+                        >
+                          {mapNotesCount}
+                        </span>
+                      )}
+                    </button>
+                    {mapNotesCount > 0 && onToggleShowMapNotes && (
+                      <button
+                        type="button"
+                        onClick={onToggleShowMapNotes}
+                        className={`px-1.5 py-1 text-[10px] border-l border-slate-700/80 transition-colors ${
+                          showMapNotes
+                            ? 'bg-slate-900 text-slate-300 hover:text-white'
+                            : 'bg-slate-950 text-slate-500 hover:text-amber-300'
+                        }`}
+                        title={showMapNotes ? 'Hide map notes' : 'Show map notes'}
+                        aria-label={showMapNotes ? 'Hide map notes' : 'Show map notes'}
+                      >
+                        {showMapNotes ? '👁️' : '🙈'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {isSoloGame && onOpenBookmarks && (
+                  <button
+                    onClick={onOpenBookmarks}
+                    className="px-2 py-1 rounded-md text-[11px] font-bold text-amber-200 hover:text-white bg-amber-950/50 border border-amber-600/70 hover:bg-amber-900/60 transition-colors flex items-center gap-1 whitespace-nowrap"
+                    title="Solo Game Bookmarks"
+                  >
+                    <span>🔖</span>
+                    <span className="hidden sm:inline">Bookmarks</span>
+                    {bookmarkCount > 0 && (
+                      <span className="text-[9px] font-mono font-extrabold bg-amber-400 text-slate-950 px-1 rounded-full">
+                        {bookmarkCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  onClick={onOpenWonder}
+                  className="px-2 py-1 rounded-md text-[11px] font-bold text-amber-300 hover:text-amber-200 bg-amber-950/40 border border-amber-700/60 hover:bg-amber-900/40 transition-colors flex items-center gap-1 whitespace-nowrap"
+                  title="Wonder Stepped Pyramid"
+                >
+                  <span>🏛️</span>
+                  <span className="hidden sm:inline">Wonder</span>
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Center: Phase Tracker */}
-          <div className="hidden md:flex items-center gap-1 p-0.5 bg-slate-900/90 border border-slate-800 rounded-xl shrink-0">
-            {(['PRODUCTION', 'MOVEMENT', 'BUILDING', 'WONDER'] as Phase[]).map((p, idx) => {
-              const isActive = gameState.phase === p;
-              return (
-                <span
-                  key={p}
-                  className={`px-2.5 py-1 text-[10px] font-bold rounded-lg transition-all whitespace-nowrap ${
-                    isActive
-                      ? 'bg-amber-400 text-slate-950 shadow'
-                      : 'text-slate-400 bg-transparent'
-                  }`}
-                >
-                  {idx + 1}. {p}
+          {/* Full Desktop Header (>= lg) */}
+          <div className="hidden lg:flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-5 py-2">
+            {/* Left: Back, Match Controls & Game Info */}
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <button
+                onClick={onLeaveMatch}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-colors whitespace-nowrap"
+              >
+                ← Lobby
+              </button>
+              {isObserving ? (
+                <span className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-sky-300 bg-sky-950/50 border border-sky-700/70 whitespace-nowrap">
+                  <span>👁️</span>
+                  <span>Observing</span>
                 </span>
-              );
-            })}
-          </div>
+              ) : activePlayer?.resigned ? (
+                <span className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-rose-300 bg-rose-950/50 border border-rose-800/70 whitespace-nowrap">
+                  <span>🏳️</span>
+                  <span>Resigned</span>
+                </span>
+              ) : (
+                <button
+                  onClick={() => setConfirmAction('resign')}
+                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-rose-300 hover:text-white bg-rose-950/50 border border-rose-800/70 hover:bg-rose-900/70 transition-colors whitespace-nowrap"
+                  title={
+                    willResignRemoveMatch
+                      ? 'Resign and remove match (you are the only active player)'
+                      : 'Resign from this match'
+                  }
+                >
+                  <span>🏳️</span>
+                  <span>Resign</span>
+                </button>
+              )}
+              {canDeleteMatch && onDeleteMatch && (
+                <button
+                  onClick={() => setConfirmAction('delete')}
+                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-red-300 hover:text-white bg-red-950/50 border border-red-800/70 hover:bg-red-900/70 transition-colors whitespace-nowrap"
+                  title="Delete this match permanently (Match Starter only)"
+                >
+                  <span>🗑️</span>
+                  <span>Delete</span>
+                </button>
+              )}
+              {originalMatchId && onReturnToOriginalMatch && (
+                <button
+                  onClick={onReturnToOriginalMatch}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-300 hover:text-white bg-amber-950/90 border border-amber-600 hover:bg-amber-900 transition-all shadow-md animate-pulse whitespace-nowrap"
+                  title="Return to your main game match"
+                >
+                  <span>↩️</span>
+                  <span>Return to Match</span>
+                </button>
+              )}
+              <div className="min-w-0">
+                <div className="flex items-center gap-1">
+                  {isEditingName ? (
+                    <form onSubmit={handleSaveRename} className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={editedName}
+                        onChange={e => setEditedName(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Escape') {
+                            setIsEditingName(false);
+                          }
+                        }}
+                        maxLength={40}
+                        autoFocus
+                        disabled={isSavingName}
+                        className="px-2 py-0.5 text-xs font-bold text-white bg-slate-900 border border-amber-400 rounded-md focus:outline-none w-44"
+                        placeholder="Game name"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isSavingName || !editedName.trim()}
+                        className="px-1.5 py-0.5 text-[10px] font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded disabled:opacity-50"
+                        title="Save game name"
+                      >
+                        ✓
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingName(false)}
+                        disabled={isSavingName}
+                        className="px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 hover:text-white bg-slate-800 rounded"
+                        title="Cancel rename"
+                      >
+                        ✕
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <h1 className="text-sm font-bold font-serif-title text-white tracking-wide truncate max-w-[200px]">
+                        {gameState.name}
+                      </h1>
+                      {!isReadOnly && onRenameMatch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditedName(gameState.name);
+                            setIsEditingName(true);
+                          }}
+                          className="text-[11px] text-slate-400 hover:text-amber-300 transition-colors px-0.5"
+                          title="Name / rename this game"
+                        >
+                          ✏️
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {gameState.isSolitaire && (
+                    <span
+                      className="text-[10px] font-semibold text-amber-300 bg-amber-950/70 border border-amber-600/60 px-1.5 rounded shrink-0"
+                      title="Solo game: strictly 1 human player only (zero bots)"
+                    >
+                      Solo
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono-numbers">
+                  <span>R{gameState.round}/{gameState.maxRounds}</span>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={handleCopyGameCode}
+                    className="inline-flex items-center gap-1 px-1.5 rounded bg-slate-900 border border-slate-700 hover:border-amber-400/70 text-amber-200 font-mono text-[10px] transition-colors"
+                    title="Copy 8-digit hex Game Code to share"
+                  >
+                    <span className="text-slate-400">Code:</span>
+                    <span className="font-bold tracking-wider">{gameState.id}</span>
+                    <span>{copiedCode ? '✓' : '📋'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
 
-          {/* Menu Buttons: Always Visible, Wraps Cleanly Across Rows */}
-          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
-            {/* Mobile Leaderboard / VP Toggle */}
-            <button
-              type="button"
-              onClick={() => setShowMobileScores(prev => !prev)}
-              className={`lg:hidden px-2 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold border transition-colors flex items-center gap-1 whitespace-nowrap ${
-                showMobileScores
-                  ? 'bg-amber-400 text-slate-950 border-amber-300'
-                  : 'bg-slate-900 text-amber-300 border-slate-700 hover:bg-slate-800'
-              }`}
-              title="Show Leaderboard & Player VP"
-            >
-              <span>🏆</span>
-              <span>{activePlayer ? `${activePlayer.score} VP` : 'Scores'}</span>
-            </button>
-
-            {/* Quick Undo / Redo controls */}
-            <button
-              disabled={isReadOnly || historyCount === 0}
-              onClick={onUndo}
-              className={`px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors flex items-center gap-1 border whitespace-nowrap ${
-                !isReadOnly && historyCount > 0
-                  ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-300 shadow'
-                  : 'bg-slate-900 text-slate-600 border-slate-800 cursor-not-allowed'
-              }`}
-              title={isReadOnly ? 'Read-only mode' : 'Undo Last Move (Ctrl+Z)'}
-            >
-              <span>⤺</span>
-              <span>Undo</span>
-              {historyCount > 0 && (
-                <span className="text-[9px] font-mono font-extrabold bg-slate-950 text-amber-300 px-1 rounded-full">
-                  {historyCount}
+            {/* Center: Phase Tracker */}
+            <div className="flex items-center gap-1 p-0.5 bg-slate-900/90 border border-slate-800 rounded-xl shrink-0">
+              {(['PRODUCTION', 'MOVEMENT', 'BUILDING', 'WONDER'] as Phase[]).map((p, idx) => {
+                const isActive = gameState.phase === p;
+                return (
+                  <span
+                    key={p}
+                    className={`px-2.5 py-1 text-[10px] font-bold rounded-lg transition-all whitespace-nowrap ${
+                      isActive
+                        ? 'bg-amber-400 text-slate-950 shadow'
+                        : 'text-slate-400 bg-transparent'
+                    }`}
+                  >
+                    {idx + 1}. {p}
+                  </span>
+                );
+              })}
+              {gameState.phase === 'COMPLETED' && (
+                <span className="px-2.5 py-1 text-[10px] font-extrabold rounded-lg bg-emerald-400 text-slate-950 shadow whitespace-nowrap">
+                  🏆 COMPLETED
                 </span>
               )}
-            </button>
+            </div>
 
-            <button
-              disabled={isReadOnly || redoCount === 0}
-              onClick={onRedo}
-              className={`px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors flex items-center gap-1 border whitespace-nowrap ${
-                !isReadOnly && redoCount > 0
-                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700 shadow'
-                  : 'bg-slate-900 text-slate-600 border-slate-800 cursor-not-allowed'
-              }`}
-              title={isReadOnly ? 'Read-only mode' : 'Redo Reverted Move (Ctrl+Y)'}
-            >
-              <span>Redo</span>
-              <span>⤻</span>
-            </button>
-
-            <button
-              onClick={onOpenHistory}
-              className="px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap"
-              title="Open Full Move Memory & Time Machine Drawer"
-            >
-              <span>⏳</span>
-              <span>Memory</span>
-            </button>
-
-            {isSoloGame && onOpenBookmarks && (
+            {/* Right: Menu Buttons */}
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
-                onClick={onOpenBookmarks}
-                className="px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold text-amber-200 hover:text-white bg-amber-950/50 border border-amber-600/70 hover:bg-amber-900/60 transition-colors flex items-center gap-1 whitespace-nowrap shadow-sm"
-                title="Save exact solo game states as bookmarks and return anytime"
+                disabled={isReadOnly || historyCount === 0}
+                onClick={onUndo}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 border whitespace-nowrap ${
+                  !isReadOnly && historyCount > 0
+                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-300 shadow'
+                    : 'bg-slate-900 text-slate-600 border-slate-800 cursor-not-allowed'
+                }`}
+                title={isReadOnly ? 'Read-only mode' : 'Undo Last Move (Ctrl+Z)'}
               >
-                <span>🔖</span>
-                <span>Bookmarks</span>
-                {bookmarkCount > 0 && (
-                  <span className="text-[9px] font-mono font-extrabold bg-amber-400 text-slate-950 px-1 rounded-full">
-                    {bookmarkCount}
+                <span>⤺</span>
+                <span>Undo</span>
+                {historyCount > 0 && (
+                  <span className="text-[9px] font-mono font-extrabold bg-slate-950 text-amber-300 px-1 rounded-full">
+                    {historyCount}
                   </span>
                 )}
               </button>
-            )}
 
-            {!isObserving && activePlayerId && onToggleNoteMode && (
-              <div className="inline-flex items-center rounded-lg overflow-hidden border border-slate-700/80 shadow-sm shrink-0">
+              <button
+                disabled={isReadOnly || redoCount === 0}
+                onClick={onRedo}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 border whitespace-nowrap ${
+                  !isReadOnly && redoCount > 0
+                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700 shadow'
+                    : 'bg-slate-900 text-slate-600 border-slate-800 cursor-not-allowed'
+                }`}
+                title={isReadOnly ? 'Read-only mode' : 'Redo Reverted Move (Ctrl+Y)'}
+              >
+                <span>Redo</span>
+                <span>⤻</span>
+              </button>
+
+              <button
+                onClick={onOpenHistory}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-colors flex items-center gap-1 whitespace-nowrap"
+                title="Open Full Move Memory & Time Machine Drawer"
+              >
+                <span>⏳</span>
+                <span>Memory</span>
+              </button>
+
+              {isSoloGame && onOpenBookmarks && (
                 <button
-                  type="button"
-                  onClick={onToggleNoteMode}
-                  className={`px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-bold transition-colors flex items-center gap-1 whitespace-nowrap ${
-                    noteMode
-                      ? 'bg-amber-400 text-slate-950'
-                      : 'bg-slate-900 text-amber-200 hover:text-white hover:bg-slate-800'
-                  }`}
-                  title="Add private planning notes anywhere on the map (hidden from other players)"
+                  onClick={onOpenBookmarks}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-200 hover:text-white bg-amber-950/50 border border-amber-600/70 hover:bg-amber-900/60 transition-colors flex items-center gap-1 whitespace-nowrap shadow-sm"
+                  title="Save exact solo game states as bookmarks and return anytime"
                 >
-                  <span>📝</span>
-                  <span>Notes</span>
-                  {mapNotesCount > 0 && (
-                    <span
-                      className={`text-[9px] font-mono font-extrabold px-1 rounded-full ${
-                        noteMode
-                          ? 'bg-slate-950 text-amber-300'
-                          : 'bg-amber-400 text-slate-950'
-                      }`}
-                    >
-                      {mapNotesCount}
+                  <span>🔖</span>
+                  <span>Bookmarks</span>
+                  {bookmarkCount > 0 && (
+                    <span className="text-[9px] font-mono font-extrabold bg-amber-400 text-slate-950 px-1 rounded-full">
+                      {bookmarkCount}
                     </span>
                   )}
                 </button>
-                {mapNotesCount > 0 && onToggleShowMapNotes && (
+              )}
+
+              {!isObserving && activePlayerId && onToggleNoteMode && (
+                <div className="inline-flex items-center rounded-lg overflow-hidden border border-slate-700/80 shadow-sm shrink-0">
                   <button
                     type="button"
-                    onClick={onToggleShowMapNotes}
-                    className={`px-1.5 py-1 sm:py-1.5 text-[11px] border-l border-slate-700/80 transition-colors ${
-                      showMapNotes
-                        ? 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800'
-                        : 'bg-slate-950 text-slate-500 hover:text-amber-300 hover:bg-slate-800'
+                    onClick={onToggleNoteMode}
+                    className={`px-2.5 py-1.5 text-xs font-bold transition-colors flex items-center gap-1 whitespace-nowrap ${
+                      noteMode
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-slate-900 text-amber-200 hover:text-white hover:bg-slate-800'
                     }`}
-                    title={showMapNotes ? 'Hide map notes' : 'Show map notes'}
-                    aria-label={showMapNotes ? 'Hide map notes' : 'Show map notes'}
+                    title="Add private planning notes anywhere on the map (hidden from other players)"
                   >
-                    {showMapNotes ? '👁️' : '🙈'}
+                    <span>📝</span>
+                    <span>Notes</span>
+                    {mapNotesCount > 0 && (
+                      <span
+                        className={`text-[9px] font-mono font-extrabold px-1 rounded-full ${
+                          noteMode
+                            ? 'bg-slate-950 text-amber-300'
+                            : 'bg-amber-400 text-slate-950'
+                        }`}
+                      >
+                        {mapNotesCount}
+                      </span>
+                    )}
                   </button>
-                )}
-              </div>
-            )}
+                  {mapNotesCount > 0 && onToggleShowMapNotes && (
+                    <button
+                      type="button"
+                      onClick={onToggleShowMapNotes}
+                      className={`px-1.5 py-1.5 text-[11px] border-l border-slate-700/80 transition-colors ${
+                        showMapNotes
+                          ? 'bg-slate-900 text-slate-300 hover:text-white hover:bg-slate-800'
+                          : 'bg-slate-950 text-slate-500 hover:text-amber-300 hover:bg-slate-800'
+                      }`}
+                      title={showMapNotes ? 'Hide map notes' : 'Show map notes'}
+                      aria-label={showMapNotes ? 'Hide map notes' : 'Show map notes'}
+                    >
+                      {showMapNotes ? '👁️' : '🙈'}
+                    </button>
+                  )}
+                </div>
+              )}
 
-            {onOpenSolitaire && (
+              {onOpenSolitaire && (
+                <button
+                  onClick={onOpenSolitaire}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-300 hover:text-white bg-amber-950/40 border border-amber-600/70 hover:bg-amber-900/60 transition-colors flex items-center gap-1 whitespace-nowrap shadow-sm"
+                  title="Scenarios: 1-Player Solo, Splotter Scenario Book PDF, 1–2 Player Maps & Multiplayer"
+                >
+                  <span>🗺️</span>
+                  <span>Scenarios</span>
+                </button>
+              )}
+
+              <LearningRefsMenu
+                variant="hud"
+                onOpenPlayerAid={onOpenPlayerAid}
+                onOpenTutorial={onOpenTutorial}
+                onOpenGameRules={onOpenAlmanac}
+              />
+
               <button
-                onClick={onOpenSolitaire}
-                className="px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold text-amber-300 hover:text-white bg-amber-950/40 border border-amber-600/70 hover:bg-amber-900/60 transition-colors flex items-center gap-1 whitespace-nowrap shadow-sm"
-                title="Scenarios: 1-Player Solo, Splotter Scenario Book PDF, 1–2 Player Maps & Multiplayer"
+                onClick={onOpenWonder}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-amber-400 hover:text-amber-300 bg-amber-950/40 border border-amber-900/50 hover:bg-amber-900/40 transition-colors flex items-center gap-1 whitespace-nowrap"
+                title="Wonder Stepped Pyramid"
               >
-                <span>🗺️</span>
-                <span>Scenarios</span>
+                <span>🏛️</span>
+                <span>Wonder</span>
               </button>
-            )}
 
-            <LearningRefsMenu
-              variant="hud"
-              onOpenPlayerAid={onOpenPlayerAid}
-              onOpenTutorial={onOpenTutorial}
-              onOpenGameRules={onOpenAlmanac}
-            />
-
-            <button
-              onClick={onOpenWonder}
-              className="px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-bold text-amber-400 hover:text-amber-300 bg-amber-950/40 border border-amber-900/50 hover:bg-amber-900/40 transition-colors flex items-center gap-1 whitespace-nowrap"
-              title="Wonder Stepped Pyramid"
-            >
-              <span>🏛️</span>
-              <span>Wonder</span>
-            </button>
-
-            <button
-              onClick={onToggleSound}
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg text-slate-300 hover:text-white bg-slate-900 border border-slate-800 flex items-center justify-center text-xs shrink-0"
-              title={soundEnabled ? 'Mute Audio' : 'Unmute Audio'}
-            >
-              {soundEnabled ? '🔔' : '🔕'}
-            </button>
+              <button
+                onClick={onToggleSound}
+                className="w-8 h-8 rounded-lg text-slate-300 hover:text-white bg-slate-900 border border-slate-800 flex items-center justify-center text-xs shrink-0"
+                title={soundEnabled ? 'Mute Audio' : 'Unmute Audio'}
+              >
+                {soundEnabled ? '🔔' : '🔕'}
+              </button>
+            </div>
           </div>
         </header>
 
@@ -1150,6 +1553,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </>
           )}
 
+          {!isReadOnly && gameState.phase === 'WONDER' && (
+            <button
+              onClick={onOpenWonder}
+              className="pointer-events-auto px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-amber-200 hover:text-slate-950 bg-amber-950/90 hover:bg-amber-400 border border-amber-500/80 rounded-xl transition-colors shadow-lg whitespace-nowrap"
+            >
+              🏛️ Open Wonder
+            </button>
+          )}
+
+          {gameState.phase === 'COMPLETED' && onOpenGameOver && (
+            <button
+              onClick={onOpenGameOver}
+              className="pointer-events-auto min-h-[36px] sm:min-h-[40px] px-3.5 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-xs font-extrabold text-slate-950 bg-emerald-400 hover:bg-emerald-300 border border-emerald-300 rounded-xl transition-all shadow-xl whitespace-nowrap"
+            >
+              🏆 Final Results
+            </button>
+          )}
+
           {!isReadOnly && isSoloGame && gameState.phase === 'COMPLETED' && bookmarkCount > 0 && onOpenBookmarks && (
             <button
               onClick={onOpenBookmarks}
@@ -1160,7 +1581,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           )}
 
           <button
-            onClick={onAdvancePhase}
+            onClick={e => {
+              e.stopPropagation();
+              onAdvancePhase();
+            }}
             disabled={isReadOnly || gameState.phase === 'COMPLETED'}
             className="pointer-events-auto min-h-[36px] sm:min-h-[40px] px-3.5 sm:px-5 py-1.5 sm:py-2.5 text-[11px] sm:text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-xl transition-all shadow-xl hover:shadow-amber-400/20 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
           >

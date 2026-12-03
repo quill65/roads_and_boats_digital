@@ -15,6 +15,7 @@ import {
 interface WonderPyramidModalProps {
   gameState: GameState;
   activePlayerId: string;
+  isReadOnly?: boolean;
   onClose: () => void;
   onContributeWonder: (
     transporterId: string,
@@ -44,6 +45,7 @@ function buildDefaultWonderPayment(
 export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
   gameState,
   activePlayerId,
+  isReadOnly = false,
   onClose,
   onContributeWonder,
 }) => {
@@ -137,6 +139,7 @@ export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
   );
 
   const shouldValidatePaymentSelection =
+    !isReadOnly &&
     gameState.phase === 'WONDER' &&
     homeTransporters.length > 0 &&
     openSlotsRemaining > 0 &&
@@ -149,6 +152,7 @@ export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
     effectiveBrickAmount,
     shouldValidatePaymentSelection ? selectedGoods : undefined
   );
+  const canLayBricks = !isReadOnly && check.valid;
 
   const adjustSelectedGood = (good: GoodType, delta: number) => {
     const available = homeGoods.byGood[good] || 0;
@@ -169,33 +173,40 @@ export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
     });
   };
 
-  const selectSingleGoodForOneCost = (good: GoodType) => {
+  const handleChipTap = (good: GoodType) => {
     const available = homeGoods.byGood[good] || 0;
-    if (nextBrickCost !== 1 || available < 1) return;
-    setSelectedGoods({ [good]: 1 });
+    if (available < 1) return;
+    if (nextBrickCost === 1) {
+      setSelectedGoods({ [good]: 1 });
+      return;
+    }
+    const chosen = selectedGoods[good] || 0;
+    if (chosen < available && selectedTotal < nextBrickCost) {
+      adjustSelectedGood(good, 1);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-md animate-fade-in">
-      <div className="w-full max-w-3xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
-        {/* Header */}
-        <div className="relative px-4 sm:px-6 py-4 sm:py-5 bg-gradient-to-r from-amber-950/80 via-slate-900 to-slate-900 border-b border-amber-900/40 shrink-0">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-4 bg-black/70 backdrop-blur-md animate-fade-in">
+      <div className="w-full max-w-3xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[94dvh]">
+        {/* Header (compact on mobile to maximize Wonder space) */}
+        <div className="relative px-3.5 sm:px-6 py-2.5 sm:py-4 bg-gradient-to-r from-amber-950/80 via-slate-900 to-slate-900 border-b border-amber-900/40 shrink-0">
           <div className="relative z-10 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-              <span className="text-2xl sm:text-3xl shrink-0">🏛️</span>
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <span className="text-xl sm:text-3xl shrink-0">🏛️</span>
               <div className="min-w-0">
-                <h3 className="text-base sm:text-xl font-bold font-serif-title text-amber-200 truncate">
+                <h3 className="text-sm sm:text-xl font-bold font-serif-title text-amber-200 truncate">
                   The Wonder of the World
                 </h3>
-                <p className="text-xs text-amber-300/70 truncate">
-                  10 VP per Row (split by bricks) · {totalWonderBricks} / 64 Bricks · Phase: {gameState.phase}
+                <p className="text-[11px] sm:text-xs text-amber-300/75 truncate">
+                  10 VP / Row · {totalWonderBricks} / 64 Bricks · Phase: {gameState.phase}
                 </p>
               </div>
             </div>
             <button
               onClick={onClose}
               aria-label="Close Wonder"
-              className="w-9 h-9 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center transition-colors shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 flex items-center justify-center transition-colors shrink-0"
             >
               ✕
             </button>
@@ -203,24 +214,24 @@ export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
         </div>
 
         {/* Pyramid Tier Visualization */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 bg-slate-950 flex flex-col items-center gap-4">
-          <div className="w-full max-w-xl px-3 py-2 rounded-xl bg-amber-950/30 border border-amber-800/40 text-[11px] text-amber-200/90 text-center">
-            Each of the 13 Wonder rows awards <strong>10 VP</strong> divided proportionally among player bricks in that row. Cost starts at 1 good per brick (+1 per extra brick in the same round, and +1 base after brick #17). Desert irrigates at brick #45!
+        <div className="flex-1 min-h-[180px] overflow-y-auto px-2.5 py-2.5 sm:p-5 bg-slate-950 flex flex-col items-center gap-2 sm:gap-3.5">
+          <div className="w-full max-w-xl px-2.5 py-1.5 rounded-lg bg-amber-950/30 border border-amber-800/40 text-[10px] sm:text-[11px] text-amber-200/90 text-center leading-snug">
+            <strong>10 VP/row</strong> split by bricks · +1 good per extra brick/round · +1 base after #17 · Irrigates @ #45
           </div>
 
-          <div className="w-full max-w-xl flex flex-col gap-2.5">
+          <div className="w-full max-w-xl flex flex-col gap-1.5 sm:gap-2.5">
             {/* Reverse so Tier 3 (Apex) is at the top */}
             {[...gameState.wonder].reverse().map(tier => {
               return (
-                <div key={tier.tierIndex} className="flex flex-col items-center gap-1">
-                  <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 text-xs text-amber-300/80 font-medium">
+                <div key={tier.tierIndex} className="flex flex-col items-center gap-0.5 sm:gap-1">
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 text-[10px] sm:text-xs text-amber-300/80 font-medium">
                     <span>{tier.name}</span>
                     <span>·</span>
                     <span className="text-amber-400 font-bold">10 VP / Row</span>
                   </div>
 
                   {/* Brick Slots Row */}
-                  <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5 p-2 bg-slate-900/90 border border-slate-800 rounded-xl shadow-inner max-w-full">
+                  <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5 p-1.5 sm:p-2 bg-slate-900/90 border border-slate-800 rounded-xl shadow-inner max-w-full">
                     {Array.from({ length: tier.totalSlots }).map((_, slotIdx) => {
                       const brick = tier.bricks[slotIdx];
                       const isNeutral = brick?.ownerId === 'NEUTRAL';
@@ -232,7 +243,7 @@ export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
                       return (
                         <div
                           key={slotIdx}
-                          className={`w-7 h-6 sm:w-9 sm:h-7 rounded-md border flex items-center justify-center transition-all ${
+                          className={`w-6 h-5 sm:w-9 sm:h-7 rounded border flex items-center justify-center transition-all ${
                             isNeutral
                               ? 'border-slate-500 bg-slate-600/80 shadow'
                               : brick
@@ -251,15 +262,15 @@ export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
                           }
                         >
                           {isNeutral ? (
-                            <span className="text-[11px] sm:text-xs font-bold text-slate-200 font-mono">
+                            <span className="text-[10px] sm:text-xs font-bold text-slate-200 font-mono">
                               N
                             </span>
                           ) : brick ? (
-                            <span className="text-[11px] sm:text-xs font-bold text-white font-mono">
+                            <span className="text-[10px] sm:text-xs font-bold text-white font-mono">
                               🧱
                             </span>
                           ) : (
-                            <span className="text-[10px] text-slate-700">·</span>
+                            <span className="text-[9px] text-slate-700">·</span>
                           )}
                         </div>
                       );
@@ -271,48 +282,52 @@ export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
           </div>
         </div>
 
-        {/* Action / Good Selection Strip */}
-        <div className="px-4 sm:px-6 py-3 sm:py-4 bg-slate-900 border-t border-slate-800 flex flex-col gap-3 shrink-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        {/* Compact Action & Reduced Goods Selector Strip */}
+        <div className="px-3 sm:px-5 py-2 sm:py-3 bg-slate-900 border-t border-slate-800 flex flex-col gap-1.5 sm:gap-2 shrink-0">
+          {/* Home inventory + brick count */}
+          <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs">
             {homeHexId ? (
               <span
-                className={
+                className={`truncate ${
                   totalHomeGoods >= nextBrickCost && homeTransporters.length > 0
                     ? 'text-emerald-400'
                     : 'text-amber-300/90'
-                }
+                }`}
               >
-                Goods at home ({homeHexId}): <strong>{totalHomeGoods}</strong> total ({groundCount}{' '}
-                ground, {carriedCount} carried) · Transporters at home:{' '}
-                <strong>{homeTransporters.length}</strong>.
+                Home ({homeHexId}): <strong>{totalHomeGoods}</strong> goods
+                <span className="hidden sm:inline">
+                  {' '}
+                  ({groundCount} ground, {carriedCount} carried)
+                </span>{' '}
+                · <strong>{homeTransporters.length}</strong> unit
+                {homeTransporters.length === 1 ? '' : 's'}
               </span>
             ) : (
-              <span className="text-slate-400">
-                Bring goods and at least one transporter to your home (starting) tile during the
-                Wonder Phase to contribute Wonder bricks.
+              <span className="text-slate-400 truncate">
+                Bring goods &amp; a transporter to your home tile during Wonder Phase.
               </span>
             )}
 
-            {openSlotsRemaining > 1 && gameState.phase === 'WONDER' && (
-              <div className="flex items-center gap-1.5 bg-slate-950/80 border border-slate-700/80 rounded-lg px-2 py-1">
-                <span className="text-[11px] text-slate-300">Bricks:</span>
+            {!isReadOnly && openSlotsRemaining > 1 && gameState.phase === 'WONDER' && (
+              <div className="flex items-center gap-1 bg-slate-950/80 border border-slate-700/80 rounded-lg px-1.5 py-0.5 shrink-0">
+                <span className="text-[10px] text-slate-300">Bricks:</span>
                 <button
                   type="button"
                   disabled={effectiveBrickAmount <= 1}
                   onClick={() => setBrickAmount(a => Math.max(1, a - 1))}
-                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-bold"
+                  className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-bold leading-none"
                   aria-label="Decrease bricks"
                 >
                   −
                 </button>
-                <span className="w-5 text-center font-bold text-amber-300">
+                <span className="w-4 text-center font-bold text-amber-300">
                   {effectiveBrickAmount}
                 </span>
                 <button
                   type="button"
                   disabled={effectiveBrickAmount >= openSlotsRemaining}
                   onClick={() => setBrickAmount(a => Math.min(openSlotsRemaining, a + 1))}
-                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-bold"
+                  className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-bold leading-none"
                   aria-label="Increase bricks"
                 >
                   +
@@ -321,88 +336,90 @@ export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
             )}
           </div>
 
-          {availableGoodsList.length > 0 && gameState.phase === 'WONDER' && (
-            <div className="rounded-xl bg-slate-950/75 border border-slate-800 p-2.5 flex flex-col gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-200">
-                  Choose Goods to Pay:{' '}
+          {/* Reduced horizontal goods selector strip */}
+          {!isReadOnly && availableGoodsList.length > 0 && gameState.phase === 'WONDER' && (
+            <div className="rounded-lg bg-slate-950/80 border border-slate-800 px-2 py-1.5 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="font-semibold text-slate-300">
+                  Pay Goods:{' '}
                   <span
                     className={
                       selectedTotal === nextBrickCost ? 'text-emerald-400' : 'text-amber-300'
                     }
                   >
-                    Selected {selectedTotal} / {nextBrickCost}
+                    {selectedTotal}/{nextBrickCost}
                   </span>
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() =>
                       setSelectedGoods(buildDefaultWonderPayment(homeGoods.byGood, nextBrickCost))
                     }
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-amber-200 border border-slate-700"
+                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-amber-200 border border-slate-700"
                   >
-                    Auto-pick
+                    Auto
                   </button>
                   <button
                     type="button"
                     onClick={() => setSelectedGoods({})}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-slate-300 border border-slate-700"
+                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-slate-300 border border-slate-700"
                   >
                     Clear
                   </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+              <div className="flex items-center gap-1 overflow-x-auto sm:flex-wrap sm:max-h-20 sm:overflow-y-auto pb-0.5">
                 {availableGoodsList.map(({ good, available }) => {
                   const chosen = selectedGoods[good] || 0;
                   const info = GOOD_DETAILS[good];
-                  const isSingleTapMode = nextBrickCost === 1;
 
                   return (
                     <div
                       key={good}
-                      onClick={() => {
-                        if (isSingleTapMode) selectSingleGoodForOneCost(good);
-                      }}
-                      className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] transition-all ${
+                      onClick={() => handleChipTap(good)}
+                      title={`${info.name} (${available} available${
+                        info.points > 0 ? `, ${info.points} VP` : ''
+                      })`}
+                      className={`shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] transition-all cursor-pointer select-none ${
                         chosen > 0
-                          ? 'bg-amber-950/60 border-amber-400/80 text-amber-100'
-                          : 'bg-slate-900/90 border-slate-700/80 text-slate-300'
-                      } ${isSingleTapMode ? 'cursor-pointer hover:border-amber-300/70' : ''}`}
+                          ? 'bg-amber-950/70 border-amber-400/80 text-amber-100'
+                          : 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:border-amber-300/60'
+                      }`}
                     >
                       <span>{info.icon}</span>
-                      <span className="font-medium">{info.name}</span>
-                      <span className="text-[10px] text-slate-400">×{available}</span>
+                      <span className="hidden sm:inline font-medium">{info.name}</span>
+                      <span className="font-mono text-[10px]">
+                        <strong className={chosen > 0 ? 'text-amber-300' : 'text-slate-400'}>
+                          {chosen}
+                        </strong>
+                        <span className="text-slate-500">/{available}</span>
+                      </span>
                       {info.points > 0 && (
-                        <span
-                          className="text-[10px] text-yellow-300/90 font-semibold"
-                          title={`Worth ${info.points} VP at end of game`}
-                        >
-                          ({info.points}VP)
+                        <span className="text-[9px] text-yellow-300/90 font-semibold">
+                          {info.points}VP
                         </span>
                       )}
 
                       <div
-                        className="flex items-center gap-1 ml-1"
+                        className="flex items-center gap-0.5 ml-0.5"
                         onClick={e => e.stopPropagation()}
                       >
                         <button
                           type="button"
                           disabled={chosen <= 0}
                           onClick={() => adjustSelectedGood(good, -1)}
-                          className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-100 font-bold leading-none"
+                          className="w-4 h-4 sm:w-5 sm:h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-100 font-bold leading-none flex items-center justify-center"
                           aria-label={`Remove 1 ${info.name}`}
                         >
                           −
                         </button>
-                        <span className="w-4 text-center font-bold text-amber-300">{chosen}</span>
                         <button
                           type="button"
                           disabled={chosen >= available || selectedTotal >= nextBrickCost}
                           onClick={() => adjustSelectedGood(good, 1)}
-                          className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-100 font-bold leading-none"
+                          className="w-4 h-4 sm:w-5 sm:h-5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-100 font-bold leading-none flex items-center justify-center"
                           aria-label={`Add 1 ${info.name}`}
                         >
                           +
@@ -415,41 +432,34 @@ export const WonderPyramidModal: React.FC<WonderPyramidModalProps> = ({
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 sm:gap-3">
-            <div className="text-[11px] min-w-0">
-              {!check.valid && check.reason ? (
-                <span className="text-rose-300/95">{check.reason}</span>
-              ) : check.valid ? (
-                <span className="text-emerald-400/90">
-                  Ready to lay {effectiveBrickAmount} brick{effectiveBrickAmount === 1 ? '' : 's'}{' '}
-                  using {selectedTotal} selected good{selectedTotal === 1 ? '' : 's'}.
-                </span>
-              ) : null}
-            </div>
+          {!isReadOnly && !check.valid && check.reason && (
+            <p className="text-[10px] sm:text-[11px] text-rose-300/95 leading-snug">
+              {check.reason}
+            </p>
+          )}
 
-            <div className="flex items-center justify-end gap-2 sm:gap-3 shrink-0">
-              <button
-                disabled={!check.valid}
-                title={check.reason}
-                onClick={() =>
-                  onContributeWonder(primaryAnchorId, effectiveBrickAmount, selectedGoods)
-                }
-                className={`flex-1 sm:flex-initial px-4 sm:px-5 py-2 text-xs font-bold rounded-xl transition-all shadow whitespace-nowrap ${
-                  check.valid
-                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-                    : 'bg-slate-800 text-slate-600 cursor-not-allowed'
-                }`}
-              >
-                Lay {effectiveBrickAmount} Wonder Brick{effectiveBrickAmount === 1 ? '' : 's'} (Cost:{' '}
-                {nextBrickCost} Good{nextBrickCost === 1 ? '' : 's'})
-              </button>
-              <button
-                onClick={onClose}
-                className="px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 rounded-xl whitespace-nowrap"
-              >
-                Close
-              </button>
-            </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              disabled={!canLayBricks}
+              title={isReadOnly ? 'Read-only mode' : check.reason}
+              onClick={() =>
+                onContributeWonder(primaryAnchorId, effectiveBrickAmount, selectedGoods)
+              }
+              className={`flex-1 sm:flex-initial px-3 sm:px-5 py-2 text-xs font-bold rounded-xl transition-all shadow whitespace-nowrap ${
+                canLayBricks
+                  ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                  : 'bg-slate-800 text-slate-600 cursor-not-allowed'
+              }`}
+            >
+              Lay {effectiveBrickAmount} Brick{effectiveBrickAmount === 1 ? '' : 's'} (
+              {nextBrickCost} Good{nextBrickCost === 1 ? '' : 's'})
+            </button>
+            <button
+              onClick={onClose}
+              className="px-3.5 sm:px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 rounded-xl whitespace-nowrap"
+            >
+              Close
+            </button>
           </div>
         </div>
       </div>

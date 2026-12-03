@@ -8,6 +8,7 @@ import { INITIAL_WONDER_TIERS, PLAYER_COLORS } from '../constants';
 import { buildMapState, MAP_PRESETS } from '../maps';
 import { doesSideTouchRoad, getBestAccessibleSide, syncHexTotalGoods } from '../riverSides';
 import { addLog, calculateScores } from './history';
+import { getRoundReminder } from './production';
 
 export interface CreateGameOptions {
   maxRounds?: number;
@@ -195,25 +196,109 @@ export function resignPlayer(
   };
 }
 
+const PHASE_PROGRESS_ORDER: Record<GameState['phase'], number> = {
+  PRODUCTION: 0,
+  MOVEMENT: 1,
+  BUILDING: 2,
+  WONDER: 3,
+  COMPLETED: 4,
+};
+
+export function isGameCompletedState(
+  state: Pick<GameState, 'phase' | 'status'>
+): boolean {
+  return Boolean(state.status === 'finished' || state.phase === 'COMPLETED');
+}
+
+export function compareGameProgress(
+  a: Pick<GameState, 'round' | 'phase' | 'status'>,
+  b: Pick<GameState, 'round' | 'phase' | 'status'>
+): number {
+  const aCompleted = isGameCompletedState(a);
+  const bCompleted = isGameCompletedState(b);
+  if (aCompleted !== bCompleted) {
+    return aCompleted ? 1 : -1;
+  }
+
+  const aRound = Number(a.round || 1);
+  const bRound = Number(b.round || 1);
+  if (aRound !== bRound) {
+    return aRound > bRound ? 1 : -1;
+  }
+
+  const aPhase = PHASE_PROGRESS_ORDER[a.phase] ?? 0;
+  const bPhase = PHASE_PROGRESS_ORDER[b.phase] ?? 0;
+  if (aPhase !== bPhase) {
+    return aPhase > bPhase ? 1 : -1;
+  }
+
+  return 0;
+}
+
+/**
+ * Guards solo server-restore upgrades so a stale or clock-skewed backup
+ * can never overwrite a completed game or roll back a live round/phase.
+ */
+export function shouldUpgradeSoloServerState(
+  candidate: Pick<GameState, 'round' | 'phase' | 'status' | 'updatedAt' | 'isSolitaire' | 'scenarioId' | 'mapName'>,
+  existing: Pick<GameState, 'round' | 'phase' | 'status' | 'updatedAt' | 'isSolitaire' | 'scenarioId' | 'mapName' | 'creatorClientId'>,
+  clientId?: string
+): boolean {
+  if (!isSoloGameState(existing)) return false;
+  if (existing.creatorClientId && clientId && existing.creatorClientId !== clientId) {
+    return false;
+  }
+  if (isGameCompletedState(existing)) {
+    return false;
+  }
+  const progressDiff = compareGameProgress(candidate, existing);
+  if (progressDiff < 0) {
+    return false;
+  }
+  return Number(candidate.updatedAt || 0) > Number(existing.updatedAt || 0);
+}
+
 /**
  * Attaches a joining or reconnecting client to the sole player in a solo game
  * without adding a new player or resetting board state.
  */
 export function reconnectSoloPlayer(game: GameState): Player | null {
   if (!isSoloGameState(game)) return null;
-  game.isSolitaire = true;
+  let changed = false;
+  if (!game.isSolitaire) {
+    game.isSolitaire = true;
+    changed = true;
+  }
   if (game.players.length > 1) {
     const firstHuman = game.players.find(p => !p.isAI) || game.players[0];
     game.players = [firstHuman];
+    changed = true;
   }
   const soloPlayer = game.players[0] || null;
   if (soloPlayer) {
-    soloPlayer.isAI = false;
-    soloPlayer.isHost = true;
-    soloPlayer.connected = true;
-    soloPlayer.resigned = false;
-    game.activePlayerId = soloPlayer.id;
-    game.updatedAt = Date.now();
+    if (soloPlayer.isAI) {
+      soloPlayer.isAI = false;
+      changed = true;
+    }
+    if (!soloPlayer.isHost) {
+      soloPlayer.isHost = true;
+      changed = true;
+    }
+    if (!soloPlayer.connected) {
+      soloPlayer.connected = true;
+      changed = true;
+    }
+    if (soloPlayer.resigned) {
+      soloPlayer.resigned = false;
+      changed = true;
+    }
+    if (game.activePlayerId !== soloPlayer.id) {
+      game.activePlayerId = soloPlayer.id;
+      changed = true;
+    }
+    if (changed) {
+      game.updatedAt = Date.now();
+    }
   }
   return soloPlayer;
 }
@@ -380,6 +465,11 @@ export function createInitialGame(
     createdAt: now,
     updatedAt: now,
   };
+
+  const initialReminder = getRoundReminder(state);
+  if (initialReminder) {
+    addLog(state, initialReminder.logMessage);
+  }
 
   calculateScores(state);
   return state;

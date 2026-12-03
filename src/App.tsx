@@ -16,9 +16,13 @@ import {
 import {
   BuildFactoryOptions,
   canDeleteMatch,
+  compareGameProgress,
   getEligibleResearchSites,
   getProductionCargoCandidates,
+  getRoundReminder,
+  isGameCompletedState,
   isSoloGameState,
+  shouldUpgradeSoloServerState,
   TransporterProductionCandidate,
   willAdvanceFromWonderRunProduction,
 } from './game/engine';
@@ -29,6 +33,8 @@ import { BuildMenuModal } from './components/BuildMenuModal';
 import { WonderPyramidModal } from './components/WonderPyramidModal';
 import { ProductionCargoPromptModal } from './components/ProductionCargoPromptModal';
 import { ProductionResearchModal } from './components/ProductionResearchModal';
+import { RoundReminderModal } from './components/RoundReminderModal';
+import { GameOverModal } from './components/GameOverModal';
 import { AlmanacModal } from './components/AlmanacModal';
 import { PlayerAidModal } from './components/PlayerAidModal';
 import { TutorialDrawer } from './components/TutorialDrawer';
@@ -92,6 +98,7 @@ export default function App() {
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [showBookmarksDrawer, setShowBookmarksDrawer] = useState(false);
   const [showProductionResearchModal, setShowProductionResearchModal] = useState(false);
+  const [showGameOverModal, setShowGameOverModal] = useState(false);
   const [productionCargoPrompt, setProductionCargoPrompt] = useState<TransporterProductionCandidate[] | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [originalMatchId, setOriginalMatchId] = useState<string | null>(null);
@@ -104,6 +111,15 @@ export default function App() {
 
   // Notification Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [dismissedRoundReminders, setDismissedRoundReminders] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('rb_dismissed_round_reminders');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const [firebaseUser, setFirebaseUser] = useState<User | null>(() => getCurrentFirebaseUser());
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
   const [lobbyRefreshNonce, setLobbyRefreshNonce] = useState(0);
@@ -118,6 +134,9 @@ export default function App() {
   const activePlayerIdRef = useRef<string>(activePlayerId);
   activePlayerIdRef.current = activePlayerId;
   const lastResearchPromptKeyRef = useRef<string | null>(null);
+  const lastWonderPromptKeyRef = useRef<string | null>(null);
+  const lastGameOverKeyRef = useRef<string | null>(null);
+  const previousPhaseRef = useRef<string | null>(null);
   const inFlightMoveTransportersRef = useRef<Set<string>>(new Set());
   const inFlightLockKeysRef = useRef<Set<string>>(new Set());
   const deletedGameIdsRef = useRef<Set<string>>(new Set());
@@ -238,7 +257,11 @@ export default function App() {
     }
 
     if (candidates.length === 0) return false;
-    candidates.sort((a, b) => (b.game.updatedAt || 0) - (a.game.updatedAt || 0));
+    candidates.sort((a, b) => {
+      const progressDiff = compareGameProgress(b.game, a.game);
+      if (progressDiff !== 0) return progressDiff;
+      return (b.game.updatedAt || 0) - (a.game.updatedAt || 0);
+    });
     const best = candidates[0];
 
     try {
@@ -261,7 +284,16 @@ export default function App() {
   const rehydrateAllPersistedGames = async (user: User | null) => {
     setIsCloudSyncing(true);
     try {
-      const serverIds = new Map<string, { updatedAt: number; isSolitaire?: boolean }>();
+      const serverIds = new Map<
+        string,
+        {
+          updatedAt: number;
+          isSolitaire?: boolean;
+          round: number;
+          phase: GameState['phase'];
+          status: GameState['status'];
+        }
+      >();
       try {
         const listRes = await fetch('/api/games');
         if (listRes.ok) {
@@ -270,6 +302,9 @@ export default function App() {
             serverIds.set(String(item.id).toUpperCase(), {
               updatedAt: Number(item.updatedAt || 0),
               isSolitaire: Boolean(item.isSolitaire),
+              round: Number(item.round || 1),
+              phase: (item.phase || 'PRODUCTION') as GameState['phase'],
+              status: (item.status || 'playing') as GameState['status'],
             });
           }
         }
@@ -301,7 +336,13 @@ export default function App() {
         const id = bundle.game.id.toUpperCase();
         if (deletedGameIdsRef.current.has(id)) continue;
         const prev = merged.get(id);
-        if (!prev || (bundle.game.updatedAt || 0) >= (prev.game.updatedAt || 0)) {
+        const cloudProgressVsPrev = prev ? compareGameProgress(bundle.game, prev.game) : 1;
+        const shouldPreferCloud =
+          !prev ||
+          (!isGameCompletedState(prev.game) && isGameCompletedState(bundle.game)) ||
+          (cloudProgressVsPrev >= 0 &&
+            (bundle.game.updatedAt || 0) >= (prev.game.updatedAt || 0));
+        if (shouldPreferCloud) {
           merged.set(id, {
             game: bundle.game,
             playerId: prev?.playerId,
@@ -328,8 +369,17 @@ export default function App() {
         const serverEntry = serverIds.get(id);
         const shouldRestoreToServer =
           !serverEntry ||
-          (isSoloGameState(entry.game) &&
-            (entry.game.updatedAt || 0) > (serverEntry.updatedAt || 0));
+          shouldUpgradeSoloServerState(
+            entry.game,
+            {
+              ...entry.game,
+              round: serverEntry.round,
+              phase: serverEntry.phase,
+              status: serverEntry.status,
+              updatedAt: serverEntry.updatedAt,
+            },
+            clientId
+          );
 
         if (shouldRestoreToServer) {
           try {
@@ -611,6 +661,11 @@ export default function App() {
           action.type === 'RENAME_BOOKMARK' ||
           action.type === 'DELETE_BOOKMARK' ||
           action.type === 'BUILD_WONDER' ||
+          action.type === 'BUILD_FACTORY' ||
+          action.type === 'BUILD_ROAD' ||
+          action.type === 'UNDO_MOVE' ||
+          action.type === 'REDO_MOVE' ||
+          action.type === 'REVERT_TO_HISTORY' ||
           action.type === 'RESEARCH_TECH';
 
         if (action.type === 'DELETE_BOOKMARK' && firebaseUserRef.current?.emailVerified) {
@@ -939,6 +994,7 @@ export default function App() {
       setShowWonderModal(false);
       setShowBookmarksDrawer(false);
       lastResearchPromptKeyRef.current = null;
+      lastWonderPromptKeyRef.current = null;
       showToast(
         targetName
           ? `Returned to bookmark "${targetName}" (Ctrl+Z to undo)`
@@ -1532,6 +1588,77 @@ export default function App() {
     }
   }, [gameState, selectedTransporterId]);
 
+  // Clear transporter selection when a new round starts or when entering MOVEMENT
+  // so a unit left selected from the previous round cannot be accidentally moved on first tap.
+  const lastSelectionPhaseKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (screen !== 'game' || !gameState) {
+      lastSelectionPhaseKeyRef.current = null;
+      return;
+    }
+    const phaseKey = `${gameState.id}:${gameState.round}:${gameState.phase}`;
+    if (lastSelectionPhaseKeyRef.current !== phaseKey) {
+      const prevKey = lastSelectionPhaseKeyRef.current;
+      lastSelectionPhaseKeyRef.current = phaseKey;
+      if (
+        prevKey !== null &&
+        (gameState.phase === 'PRODUCTION' || gameState.phase === 'MOVEMENT')
+      ) {
+        setSelectedTransporterId(null);
+      }
+    }
+  }, [screen, gameState?.id, gameState?.round, gameState?.phase]);
+
+  // If a player undoes or restores a bookmark back to an earlier round, re-arm future round reminders
+  useEffect(() => {
+    if (!gameState?.id) return;
+    setDismissedRoundReminders(prev => {
+      const next = prev.filter(key => {
+        const parts = key.split(':');
+        if (parts.length < 3 || parts[0] !== gameState.id) return true;
+        const storedRound = Number(parts[1]);
+        return !Number.isFinite(storedRound) || storedRound <= gameState.round;
+      });
+      if (next.length !== prev.length) {
+        try {
+          localStorage.setItem('rb_dismissed_round_reminders', JSON.stringify(next.slice(-60)));
+        } catch {
+          // ignore storage quota issues
+        }
+        return next;
+      }
+      return prev;
+    });
+  }, [gameState?.id, gameState?.round]);
+
+  const currentRoundReminder =
+    screen === 'game' && gameState && gameState.phase === 'PRODUCTION'
+      ? getRoundReminder(gameState)
+      : null;
+  const currentRoundReminderKey =
+    currentRoundReminder && gameState
+      ? `${gameState.id}:${gameState.round}:${currentRoundReminder.kind}`
+      : null;
+  const activeRoundReminder =
+    currentRoundReminder &&
+    currentRoundReminderKey &&
+    !dismissedRoundReminders.includes(currentRoundReminderKey)
+      ? currentRoundReminder
+      : null;
+
+  const dismissRoundReminder = (key: string) => {
+    setDismissedRoundReminders(prev => {
+      if (prev.includes(key)) return prev;
+      const next = [...prev, key].slice(-60);
+      try {
+        localStorage.setItem('rb_dismissed_round_reminders', JSON.stringify(next));
+      } catch {
+        // ignore storage quota issues
+      }
+      return next;
+    });
+  };
+
   const activePlayerObj = gameState?.players.find(p => p.id === activePlayerId);
   const hasProductionResearchAvailable = Boolean(
     screen === 'game' &&
@@ -1544,7 +1671,8 @@ export default function App() {
   );
 
   // Automatically show the Research & Legal Upgrades dialog whenever a Production Phase starts
-  // and the active player meets research conditions (2 Geese + 1 Paper + unresearched tech)
+  // and the active player meets research conditions (2 Geese + 1 Paper + unresearched tech),
+  // waiting if an endgame round reminder modal is currently shown first.
   useEffect(() => {
     if (screen !== 'game' || !gameState || gameState.phase !== 'PRODUCTION') {
       setShowProductionResearchModal(false);
@@ -1552,6 +1680,9 @@ export default function App() {
     }
     if (!hasProductionResearchAvailable) {
       setShowProductionResearchModal(false);
+      return;
+    }
+    if (activeRoundReminder) {
       return;
     }
     const promptKey = `${gameState.id}:${gameState.round}:${activePlayerId}`;
@@ -1566,7 +1697,64 @@ export default function App() {
     gameState?.phase,
     activePlayerId,
     hasProductionResearchAvailable,
+    activeRoundReminder,
   ]);
+
+  // Automatically show the Wonder screen when entering the WONDER phase
+  useEffect(() => {
+    const currentPhase = screen === 'game' && gameState ? gameState.phase : null;
+    const prevPhase = previousPhaseRef.current;
+    previousPhaseRef.current = currentPhase;
+
+    if (screen !== 'game' || !gameState) {
+      lastWonderPromptKeyRef.current = null;
+      setShowWonderModal(false);
+      return;
+    }
+
+    if (currentPhase !== 'WONDER') {
+      lastWonderPromptKeyRef.current = null;
+      if (prevPhase === 'WONDER' && currentPhase !== 'COMPLETED') {
+        setShowWonderModal(false);
+      }
+      return;
+    }
+
+    if (activeRoundReminder || productionCargoPrompt) {
+      return;
+    }
+
+    const wonderKey = `${gameState.id}:${gameState.round}:${activePlayerId}`;
+    if (lastWonderPromptKeyRef.current !== wonderKey) {
+      lastWonderPromptKeyRef.current = wonderKey;
+      setShowWonderModal(true);
+    }
+  }, [
+    screen,
+    gameState?.id,
+    gameState?.round,
+    gameState?.phase,
+    activePlayerId,
+    activeRoundReminder,
+    productionCargoPrompt,
+  ]);
+
+  // Automatically display the Final Results modal once when a match reaches COMPLETED
+  useEffect(() => {
+    if (screen !== 'game' || !gameState || gameState.phase !== 'COMPLETED') {
+      lastGameOverKeyRef.current = null;
+      setShowGameOverModal(false);
+      return;
+    }
+
+    const completedKey = `${gameState.id}:${gameState.round}:COMPLETED`;
+    if (lastGameOverKeyRef.current !== completedKey) {
+      lastGameOverKeyRef.current = completedKey;
+      setShowWonderModal(false);
+      setShowProductionResearchModal(false);
+      setShowGameOverModal(true);
+    }
+  }, [screen, gameState?.id, gameState?.round, gameState?.phase]);
 
   // Render Lobby screen if not in a game
   if (screen === 'lobby' || !gameState) {
@@ -1652,6 +1840,7 @@ export default function App() {
               }
             : undefined
         }
+        onOpenGameOver={() => setShowGameOverModal(true)}
         onUndo={handleUndoMove}
         onRedo={handleRedoMove}
         onLeaveMatch={() => {
@@ -1750,7 +1939,7 @@ export default function App() {
 
       {/* Toast Notification Banner */}
       {toastMessage && (
-        <div className="pointer-events-none absolute top-28 sm:top-24 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] w-max px-4 sm:px-5 py-2.5 rounded-xl bg-slate-900/95 border border-amber-500/70 text-amber-200 text-xs font-semibold shadow-2xl backdrop-blur-md animate-fade-in flex items-center gap-2 text-center">
+        <div className="pointer-events-none absolute top-20 sm:top-20 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] w-max px-4 sm:px-5 py-2.5 rounded-xl bg-slate-900/95 border border-amber-500/70 text-amber-200 text-xs font-semibold shadow-2xl backdrop-blur-md animate-fade-in flex items-center gap-2 text-center">
           <span className="shrink-0">⚠️</span>
           <span className="leading-snug">{toastMessage}</span>
         </div>
@@ -1770,8 +1959,16 @@ export default function App() {
         />
       )}
 
+      {/* Penultimate / Final Round Reminder Modal */}
+      {activeRoundReminder && currentRoundReminderKey && (
+        <RoundReminderModal
+          reminder={activeRoundReminder}
+          onDismiss={() => dismissRoundReminder(currentRoundReminderKey)}
+        />
+      )}
+
       {/* Production Phase Research & Legal Upgrades Modal */}
-      {showProductionResearchModal && hasProductionResearchAvailable && (
+      {!activeRoundReminder && showProductionResearchModal && hasProductionResearchAvailable && (
         <ProductionResearchModal
           gameState={gameState}
           activePlayerId={activePlayerId}
@@ -1785,6 +1982,7 @@ export default function App() {
         <WonderPyramidModal
           gameState={gameState}
           activePlayerId={activePlayerId}
+          isReadOnly={Boolean(isObserving || activePlayerObj?.resigned)}
           onClose={() => setShowWonderModal(false)}
           onContributeWonder={handleContributeWonder}
         />
@@ -1797,6 +1995,35 @@ export default function App() {
           candidates={productionCargoPrompt}
           onCancel={() => setProductionCargoPrompt(null)}
           onConfirm={handleConfirmAdvanceWithProductionCargo}
+        />
+      )}
+
+      {/* End-of-Game Final Results & VP Breakdown Modal */}
+      {showGameOverModal && gameState.phase === 'COMPLETED' && (
+        <GameOverModal
+          gameState={gameState}
+          activePlayerId={activePlayerId}
+          onClose={() => setShowGameOverModal(false)}
+          onLeaveMatch={() => {
+            setShowGameOverModal(false);
+            if (eventSourceRef.current) eventSourceRef.current.close();
+            setActiveGameId(null);
+            setGameState(null);
+            setIsObserving(false);
+            setShowBookmarksDrawer(false);
+            setShowHistoryDrawer(false);
+            setNoteMode(false);
+            setMapNotes([]);
+            setScreen('lobby');
+          }}
+          onOpenBookmarks={
+            isSoloGameState(gameState)
+              ? () => {
+                  setShowHistoryDrawer(false);
+                  setShowBookmarksDrawer(true);
+                }
+              : undefined
+          }
         />
       )}
 

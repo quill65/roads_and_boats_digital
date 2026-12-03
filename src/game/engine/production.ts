@@ -222,6 +222,7 @@ function spawnProducedTransporter(
         : 'shore'
       : undefined;
 
+  const initialMoves = spec.roadOnly ? spec.roadSpeed : spec.baseSpeed;
   state.transporters[id] = {
     id,
     ownerId,
@@ -230,8 +231,8 @@ function spawnProducedTransporter(
     side,
     ...(waterLocation ? { waterLocation } : {}),
     cargo: {},
-    movesLeft: spec.baseSpeed,
-    maxMoves: spec.baseSpeed,
+    movesLeft: initialMoves,
+    maxMoves: initialMoves,
     capacity: spec.capacity,
   };
   const owner = state.players.find(p => p.id === ownerId);
@@ -480,8 +481,15 @@ export function runProductionPhase(state: GameState, options?: ProductionPhaseOp
       const ironLeft = pool.iron || 0;
       const totalLeft = goldLeft + ironLeft;
       if (totalLeft > 0) {
-        // Authentic 3rd Edition Rule: Mines always draw strictly 1 ore counter per turn from finite bag pool
-        const drawGold = Math.random() < goldLeft / totalLeft;
+        // Authentic 3rd Edition Rule:
+        // - Single-player: deterministic draw — produces whichever ore has the most remaining; Gold if equal.
+        // - Multiplayer: random draw of 1 ore counter per turn from the finite bag pool.
+        const isSinglePlayer = Boolean(
+          state.isSolitaire || state.mapName?.startsWith('scenario_') || state.players.length <= 1
+        );
+        const drawGold = isSinglePlayer
+          ? goldLeft >= ironLeft
+          : Math.random() < goldLeft / totalLeft;
         if (drawGold) {
           pool.gold = goldLeft - 1;
           addGoodOnSide(state, hex.id, bSide, 'gold', 1);
@@ -811,18 +819,34 @@ export function runProductionPhase(state: GameState, options?: ProductionPhaseOp
     }
   });
 
-  // 5. Reset Transporter Movement (road-speed applies only if a road/bridge touches transporter's side)
+  // 5. Reset Transporter Movement (road-speed applies when a road/bridge/railroad touches transporter's side)
+  refreshTransporterMoves(state);
+
+  addLog(state, `Production cycle concluded. Transporters refreshed.`);
+}
+
+/**
+ * Refreshes every transporter's movement points for a new round.
+ * Road-only transporters (Wagon/Truck) always receive their full roadSpeed allowance
+ * rather than 0/0 ("exhausted"); off-road restrictions are strictly enforced by canMoveTransporter().
+ */
+export function refreshTransporterMoves(state: GameState): void {
   Object.values(state.transporters).forEach(t => {
     const spec = TRANSPORTER_SPECS[t.type];
+    if (!spec) return;
     const hex = state.hexes[t.hexId];
     const tSide = getTransporterSide(state, t);
     const hasRoad = hex ? doesSideTouchRoad(state, t.hexId, tSide) : false;
 
-    t.maxMoves = hasRoad ? spec.roadSpeed : spec.baseSpeed;
+    const freshMoves = spec.roadOnly
+      ? spec.roadSpeed
+      : hasRoad
+      ? spec.roadSpeed
+      : spec.baseSpeed;
+
+    t.maxMoves = Math.max(1, freshMoves);
     t.movesLeft = t.maxMoves;
   });
-
-  addLog(state, `Production cycle concluded. Transporters refreshed.`);
 }
 
 const FACTORY_ACCEPTED_INPUT_GOODS: Partial<Record<BuildingType, ReadonlyArray<GoodType>>> = {
@@ -838,6 +862,54 @@ const FACTORY_ACCEPTED_INPUT_GOODS: Partial<Record<BuildingType, ReadonlyArray<G
   truckfactory: ['iron', 'fuel'],
   steamerfactory: ['iron', 'fuel'],
 };
+
+export type RoundReminderKind = 'penultimate' | 'last';
+
+export interface RoundReminderInfo {
+  kind: RoundReminderKind;
+  round: number;
+  maxRounds: number;
+  title: string;
+  message: string;
+  logMessage: string;
+}
+
+/**
+ * Returns a strategic end-of-game reminder for the penultimate round and final round,
+ * or null for earlier rounds or completed games.
+ */
+export function getRoundReminder(
+  state: Pick<GameState, 'round' | 'maxRounds' | 'phase'>
+): RoundReminderInfo | null {
+  if (state.phase === 'COMPLETED' || !state.maxRounds || state.maxRounds < 1) {
+    return null;
+  }
+
+  if (state.round === state.maxRounds) {
+    return {
+      kind: 'last',
+      round: state.round,
+      maxRounds: state.maxRounds,
+      title: `Final Round (${state.round}/${state.maxRounds})`,
+      message:
+        'Any Gold, Coins, and Stock Certificates you have produced must be loaded onto your transporters during the Movement Phase to be counted for Victory Points.',
+      logMessage: `🏁 Final Round (${state.round}/${state.maxRounds}): Reminder — any Gold, Coins, and Stock Certificates you have produced must be loaded onto transporters to be counted for VPs!`,
+    };
+  }
+
+  if (state.maxRounds >= 2 && state.round === state.maxRounds - 1) {
+    return {
+      kind: 'penultimate',
+      round: state.round,
+      maxRounds: state.maxRounds,
+      title: `Penultimate Round (${state.round}/${state.maxRounds})`,
+      message: `The next Production Phase (Round ${state.maxRounds}) will be the last one of the game. Plan your factory inputs, deliveries, and upgrades accordingly.`,
+      logMessage: `⏳ Penultimate Round (${state.round}/${state.maxRounds}): Reminder — the next Production Phase (Round ${state.maxRounds}) will be the last one!`,
+    };
+  }
+
+  return null;
+}
 
 /**
  * Checks if advancing from the WONDER phase will start a new round and run Production
@@ -978,6 +1050,8 @@ export function advancePhase(state: GameState, options?: ProductionPhaseOptions)
 
   switch (state.phase) {
     case 'PRODUCTION':
+      // Guarantee every transporter enters Movement Phase with full fresh moves for the round
+      refreshTransporterMoves(state);
       state.phase = 'MOVEMENT';
       addLog(state, `Phase changed to MOVEMENT. Command your pack donkeys and boats.`);
       break;
@@ -1060,6 +1134,10 @@ export function advancePhase(state: GameState, options?: ProductionPhaseOptions)
         state.phase = 'PRODUCTION';
         runProductionPhase(state, options);
         addLog(state, `Round ${state.round} began. Running production phase.`);
+        const roundReminder = getRoundReminder(state);
+        if (roundReminder) {
+          addLog(state, roundReminder.logMessage);
+        }
       }
       break;
     }

@@ -290,7 +290,7 @@ export function getAccessibleSidesOnHex(
       const riverExit = layout.riverExits[exitIdx];
       if (!riverExit) continue;
       const edge = state.edges[riverExit.edgeId];
-      if (edge && edge.improvement === 'bridge') {
+      if (edge && (edge.improvement === 'bridge' || edge.isRailroad)) {
         visited.add(nextSide);
         queue.push(nextSide);
       }

@@ -184,7 +184,24 @@ export interface HydratedMatchBundle {
   bookmarks: GameBookmark[];
 }
 
-export async function syncMatchToFirestore(
+const matchSyncQueues = new Map<string, Promise<void>>();
+
+export function syncMatchToFirestore(
+  game: GameState,
+  uid: string,
+  bookmarksOverride?: GameBookmark[]
+): Promise<void> {
+  if (!uid || !game?.id) return Promise.resolve();
+  const matchId = normalizeMatchId(game.id);
+  const prev = matchSyncQueues.get(matchId) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => executeSyncMatchToFirestore(game, uid, bookmarksOverride));
+  matchSyncQueues.set(matchId, next);
+  return next;
+}
+
+async function executeSyncMatchToFirestore(
   game: GameState,
   uid: string,
   bookmarksOverride?: GameBookmark[]
@@ -435,10 +452,9 @@ function hydrateGameFromDocData(
   if (!rawState || typeof rawState !== 'object' || !rawState.hexes || !rawState.players) {
     return null;
   }
-  const updatedMillis =
-    typeof data.updatedAt?.toMillis === 'function'
-      ? data.updatedAt.toMillis()
-      : rawState.updatedAt || Date.now();
+  const serverUpdatedMillis =
+    typeof data.updatedAt?.toMillis === 'function' ? data.updatedAt.toMillis() : Date.now();
+  const rawUpdatedAt = Number(rawState.updatedAt || 0);
   return {
     ...rawState,
     id: normalizeMatchId(rawState.id || data.id),
@@ -449,7 +465,7 @@ function hydrateGameFromDocData(
     history: [],
     redoStack: [],
     bookmarks,
-    updatedAt: Math.max(Number(rawState.updatedAt || 0), updatedMillis),
+    updatedAt: rawUpdatedAt > 0 ? rawUpdatedAt : serverUpdatedMillis,
   };
 }
 

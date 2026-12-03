@@ -47,6 +47,7 @@ import {
   revertToHistoryIndex,
   runBotTurn,
   sanitizeUniquePlayers,
+  shouldUpgradeSoloServerState,
   undoMove,
 } from './src/game/engine';
 import {
@@ -435,10 +436,7 @@ app.post('/api/games/restore', (req: Request, res: Response) => {
   const existing = games.get(normalizedId);
 
   if (existing) {
-    const canUpgradeSolo =
-      isSoloGameState(existing) &&
-      Number(rawGame.updatedAt || 0) > Number(existing.updatedAt || 0) &&
-      (!existing.creatorClientId || !clientId || existing.creatorClientId === clientId);
+    const canUpgradeSolo = shouldUpgradeSoloServerState(rawGame, existing, clientId);
 
     if (!canUpgradeSolo) {
       return res.json({ restored: false, game: sanitizeGameForClient(existing) });
@@ -688,6 +686,10 @@ app.post('/api/games/:id/action', (req: Request, res: Response) => {
         break;
       }
       case 'ADVANCE_PHASE': {
+        if (game.phase === 'COMPLETED') {
+          reason = 'Game is already completed';
+          break;
+        }
         advancePhase(
           game,
           action.allowTransporterCargo !== undefined
