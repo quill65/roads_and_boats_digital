@@ -1189,25 +1189,52 @@ if (!fs.existsSync(DB_FILE) && games.size === 0) {
 
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        ws: false,
-        watch: null,
-      },
-      appType: 'spa',
+    const vitePromise = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          ws: false,
+          watch: null,
+        },
+        appType: 'spa',
+      });
+      // Pre-warm main entry in background so the first browser load responds quickly
+      if (typeof vite.warmupRequest === 'function') {
+        void vite.warmupRequest('/src/main.tsx').catch(() => {});
+      }
+      return vite;
+    })();
+
+    vitePromise.catch(err => {
+      console.error('Failed to initialize Vite dev middleware:', err);
+      process.exit(1);
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use('*', async (req, res, next) => {
       const url = req.originalUrl;
       try {
+        const vite = await vitePromise;
         let template = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf-8');
         template = await vite.transformIndexHtml(url, template);
         res.status(200).set({ 'Content-Type': 'text/html' }).end(template);
       } catch (e: any) {
-        vite.ssrFixStacktrace(e);
+        try {
+          const vite = await vitePromise;
+          vite.ssrFixStacktrace(e);
+        } catch {
+          // ignore if vite failed to initialize
+        }
         next(e);
       }
     });
@@ -1223,6 +1250,25 @@ async function startServer() {
     console.error('Server listen error:', err);
     process.exit(1);
   });
+
+  const shutdown = () => {
+    sseClients.forEach(clients => {
+      clients.forEach(client => {
+        try {
+          client.end();
+        } catch {
+          // ignore
+        }
+      });
+    });
+    sseClients.clear();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 1000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Roads & Boats Server running at http://0.0.0.0:${PORT}`);
