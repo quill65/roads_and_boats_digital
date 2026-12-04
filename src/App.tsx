@@ -416,15 +416,71 @@ export default function App() {
     }
   };
 
+  const didAutoResumeSessionRef = useRef(false);
+
+  // Remember the active match in sessionStorage so an accidental iframe reload returns to it
   useEffect(() => {
-    void rehydrateAllPersistedGames(getCurrentFirebaseUser());
+    try {
+      if (screen === 'game' && activeGameId) {
+        const storedName =
+          gameState?.players.find(p => p.id === activePlayerId)?.name ||
+          localStorage.getItem('rb_player_name') ||
+          'Sovereign Player';
+        sessionStorage.setItem(
+          'rb_active_match_session',
+          JSON.stringify({
+            gameId: activeGameId,
+            playerName: storedName,
+            isObserving,
+          })
+        );
+      } else if (didAutoResumeSessionRef.current && screen === 'lobby') {
+        sessionStorage.removeItem('rb_active_match_session');
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [screen, activeGameId, activePlayerId, isObserving, gameState?.players]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const init = async () => {
+      await rehydrateAllPersistedGames(getCurrentFirebaseUser());
+      if (cancelled) return;
+      try {
+        const raw = sessionStorage.getItem('rb_active_match_session');
+        if (raw && !gameStateRef.current) {
+          const parsed = JSON.parse(raw) as {
+            gameId?: string;
+            playerName?: string;
+            isObserving?: boolean;
+          };
+          if (parsed?.gameId) {
+            if (parsed.isObserving) {
+              await handleObserveGame(parsed.gameId);
+            } else {
+              await handleJoinGame(parsed.gameId, parsed.playerName || 'Sovereign Player');
+            }
+          }
+        }
+      } catch {
+        // ignore invalid stored session
+      } finally {
+        didAutoResumeSessionRef.current = true;
+      }
+    };
+    void init();
+
     const unsubscribe = subscribeToFirebaseAuth(user => {
       setFirebaseUser(user);
       if (user) {
         void rehydrateAllPersistedGames(user);
       }
     });
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   const handleCloudSignIn = async () => {

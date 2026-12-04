@@ -75,6 +75,11 @@ function resolveServerPort(): number {
     const parsed = raw ? parseInt(raw, 10) : NaN;
     if (!Number.isNaN(parsed) && parsed > 0) return parsed;
   }
+  if (process.env.NODE_ENV !== 'production') {
+    const devPort = process.env.DEFAULT_APP_PORT ? parseInt(process.env.DEFAULT_APP_PORT, 10) : NaN;
+    if (!Number.isNaN(devPort) && devPort > 0) return devPort;
+    return 3000;
+  }
   if (process.env.PORT) {
     const parsed = parseInt(process.env.PORT, 10);
     if (!Number.isNaN(parsed) && parsed > 0) return parsed;
@@ -265,10 +270,14 @@ function broadcastGameState(gameId: string) {
   if (clients && clients.size > 0) {
     const payload = `data: ${JSON.stringify(sanitizeGameForClient(game))}\n\n`;
     clients.forEach(client => {
+      if (client.writableEnded || client.destroyed) {
+        clients.delete(client);
+        return;
+      }
       try {
         client.write(payload);
-      } catch (e) {
-        // client disconnected
+      } catch {
+        clients.delete(client);
       }
     });
   }
@@ -285,6 +294,7 @@ function removeGameAndNotify(gameId: string, reason: string): boolean {
   if (clients && clients.size > 0) {
     const payload = `data: ${JSON.stringify({ deleted: true, gameId, reason })}\n\n`;
     clients.forEach(client => {
+      if (client.writableEnded || client.destroyed) return;
       try {
         client.write(payload);
         client.end();
@@ -913,6 +923,7 @@ app.get('/api/games/:id/stream', (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
 
   if (!sseClients.has(gameId)) {
@@ -921,18 +932,42 @@ app.get('/api/games/:id/stream', (req: Request, res: Response) => {
   const clientSet = sseClients.get(gameId)!;
   clientSet.add(res);
 
+  let cleanedUp = false;
+  let interval: ReturnType<typeof setInterval> | null = null;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (interval) {
+      clearInterval(interval);
+      interval = null;
+    }
+    clientSet.delete(res);
+  };
+
   // Send current state immediately
-  res.write(`data: ${JSON.stringify(sanitizeGameForClient(game))}\n\n`);
+  try {
+    res.write(`data: ${JSON.stringify(sanitizeGameForClient(game))}\n\n`);
+  } catch {
+    cleanup();
+    return;
+  }
 
   // Keep connection alive with periodic comment ping
-  const interval = setInterval(() => {
-    res.write(': ping\n\n');
+  interval = setInterval(() => {
+    if (res.writableEnded || res.destroyed) {
+      cleanup();
+      return;
+    }
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      cleanup();
+    }
   }, 20000);
 
-  req.on('close', () => {
-    clearInterval(interval);
-    clientSet.delete(res);
-  });
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  res.on('error', cleanup);
 });
 
 // 9b. Private Per-Player Map Notes (Never broadcast via SSE or visible to other players)
@@ -1158,7 +1193,9 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server },
+        hmr: false,
+        ws: false,
+        watch: null,
       },
       appType: 'spa',
     });
